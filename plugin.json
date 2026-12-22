@@ -1,0 +1,21 @@
+{
+  "id": "official.loomnet",
+  "kind": "suite",
+  "name": "多机互联",
+  "version": "3.1.0",
+  "api": "1.1",
+  "publisher": "Vantaloom",
+  "official": true,
+  "category": "network",
+  "summary": "把几台电脑连起来用",
+  "description": "把几台电脑连起来，在一台上用另一台的会话、终端、文件和智能体。局域网、跨网打洞和公网直连各是一个插件，可以单独停用。",
+  "permissions": [
+    "network"
+  ],
+  "plugins": [
+    "builtin.loomnet",
+    "builtin.loomnet-lan",
+    "builtin.loomnet-p2p",
+    "builtin.loomnet-public"
+  ]
+}

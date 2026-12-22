@@ -1,0 +1,52 @@
+{
+  "id": "builtin.loomnet-p2p",
+  "name": "跨网 P2P 打洞",
+  "summary": "没有公网 IP 也能跨网直连",
+  "description": "两台电脑互换连接码后跨网络直连，不需要公网 IP 和中转服务器。",
+  "hasSettings": true,
+  "locked": false,
+  "defaultEnabled": true,
+  "program": "loomnet",
+  "grants": [
+    "peer-ingress",
+    "tool-approval"
+  ],
+  "optionalInject": [
+    "loomnet"
+  ],
+  "routes": [
+    "/vantaloom.plugins.loomnet_p2p.v1.LoomNetP2pService/"
+  ],
+  "access": {
+    "/vantaloom.plugins.loomnet_p2p.v1.LoomNetP2pService/UpdateP2pConfig": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet_p2p.v1.LoomNetP2pService/CreateP2pOfferCapsule": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet_p2p.v1.LoomNetP2pService/AcceptP2pOfferCapsule": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet_p2p.v1.LoomNetP2pService/CompleteP2pHandshake": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet_p2p.v1.LoomNetP2pService/PunchTrustedPeer": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomTransportProviderService/": [
+      "plugins"
+    ]
+  },
+  "provides": [
+    "loomnet.transport.p2p"
+  ],
+  "frontend": {
+    "entry": "web/index.mjs",
+    "css": "web/style.css"
+  }
+}

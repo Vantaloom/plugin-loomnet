@@ -1,0 +1,481 @@
+// Package service implements Vantaloom v3's `LoomNetService` & `LoomNetCoordinatorService` (`M09` / `L96` / `L98`):
+//   - Aggregator router discovering modular `loomnet.transport.*` plugins (`builtin.loomnet-lan`, `builtin.loomnet-p2p`)
+//   - Strict Ed25519 SPKI <-> NodeID machine identity deduplication (immune to IP/Wi-Fi/transport/browser changes)
+//   - Signed link-state gossip & end-to-end TLS 1.3 mTLS multi-hop tunneling (`A - B - C`)
+//   - Learned EWMA latency/failure/bandwidth route scoring with manual route preference override
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"vantaloom.dev/plugins/loomnet/core/mesh"
+	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1/loomnetv1connect"
+	"vantaloom.dev/sdk/go/config"
+	"vantaloom.dev/sdk/go/loomwire"
+	"vantaloom.dev/sdk/go/node"
+	"vantaloom.dev/sdk/go/plugin"
+	"vantaloom.dev/sdk/go/transport"
+)
+
+const (
+	peerProbeCacheTTL  = 20 * time.Second
+	peerProbeMinPeriod = 5 * time.Second
+)
+
+type persistedDirectConfig struct {
+	Enabled           bool   `json:"enabled"`
+	PublicHostPort    string `json:"publicHostPort"`
+	ListenPort        uint32 `json:"listenPort"`
+	AllowLANDiscovery bool   `json:"allowLanDiscovery"`
+	AllowHubRelay     bool   `json:"allowHubRelay"`
+}
+
+type persistedInboundPrompt struct {
+	RequestID         string   `json:"requestId"`
+	FromNodeID        string   `json:"fromNodeId"`
+	FromNodeName      string   `json:"fromNodeName"`
+	FromRole          string   `json:"fromRole,omitempty"`
+	FromOS            string   `json:"fromOs,omitempty"`
+	FromSPKI          string   `json:"fromSpki"`
+	FromEndpoints     []string `json:"fromEndpoints,omitempty"`
+	ViaNodeName       string   `json:"viaNodeName,omitempty"`
+	RequestedAtUnixMs int64    `json:"requestedAtUnixMs"`
+}
+
+type persistedLoomState struct {
+	NodeID            string                   `json:"nodeId"`
+	HardwareID        string                   `json:"hardwareId"`
+	HubMachineID      string                   `json:"hubMachineId,omitempty"`
+	SelfName          string                   `json:"selfName"`
+	SelfRole          string                   `json:"selfRole"`
+	Direct            persistedDirectConfig    `json:"direct"`
+	Peers             []mesh.PeerTrust         `json:"peers"`
+	RoutePrefs        map[string]string        `json:"routePrefs,omitempty"`
+	PendingPrompts    []persistedInboundPrompt `json:"pendingPrompts,omitempty"`
+	BlockedTransitIDs []string                 `json:"blockedTransitIds,omitempty"`
+	RevokedInbound    []string                 `json:"revokedInbound,omitempty"`
+	InboundEdgeIDs    map[string]string        `json:"inboundEdgeIds,omitempty"`
+}
+
+func randomShortHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func defaultPersistedLoomState(preferredNodeID string) persistedLoomState {
+	host, _ := os.Hostname()
+	if strings.TrimSpace(host) == "" {
+		host = "Vantaloom-" + runtime.GOOS
+	}
+	nID := strings.TrimSpace(preferredNodeID)
+	if nID == "" || nID == node.LocalID {
+		nID = "node-" + randomShortHex(6)
+	}
+	return persistedLoomState{
+		NodeID: nID, HardwareID: "hw-" + randomShortHex(12),
+		SelfName: host, SelfRole: runtime.GOOS + "/" + runtime.GOARCH,
+		Direct: persistedDirectConfig{AllowLANDiscovery: true, AllowHubRelay: true},
+	}
+}
+
+type Options struct {
+	Env           plugin.RuntimeEnv
+	Vault         config.Vault
+	KernelURL     string
+	InternalToken string
+	HubHTTPClient *http.Client
+	ListenPort    uint32
+	InitialPeers  []mesh.PeerTrust
+}
+
+type cachedPeerProbe struct {
+	online         bool
+	rttMs          uint32
+	probedAtUnixMs int64
+	inflight       bool
+}
+
+type Handler struct {
+	loomnetv1connect.UnimplementedLoomNetServiceHandler
+	loomnetv1connect.UnimplementedLoomNetCoordinatorServiceHandler
+
+	env                plugin.RuntimeEnv
+	releaseLease       func()
+	rootCtx            context.Context
+	rootCancel         context.CancelFunc
+	store              *config.Store[persistedLoomState]
+	vault              config.Vault
+	identity           *mesh.Identity
+	meshNode           *mesh.MeshNode
+	routeBook          *loomwire.RouteBook
+	kernelURL          string
+	internalToken      string
+	hubHTTP            *http.Client
+	internalHTTP       *http.Client
+	hubMu              sync.RWMutex
+	hubReconcileMu     sync.Mutex
+	hubLoggedIn        bool
+	hubConnected       bool
+	hubEndpoint        string
+	hubLastError       string
+	lastCheckedMs      int64
+	hubNodeToMachineID map[string]string
+	hubSyncedEdges     map[string]string
+	hubSignalWakeCh    chan struct{}
+	probeMu            sync.RWMutex
+	probeCache         map[string]cachedPeerProbe
+	tpMu               sync.RWMutex
+	transportProviders map[string]cachedTransportProvider
+}
+
+func NewHandler(parentCtx context.Context, dataRoot string, opts Options) (*Handler, error) {
+	vlt := opts.Vault
+	if vlt == nil {
+		if strings.TrimSpace(opts.Env.KernelURL) != "" {
+			vlt = config.NewRemoteVault(opts.Env.VaultClient(), nil)
+		} else {
+			localVlt, err := config.OpenAESVault(filepath.Join(dataRoot, "vault", "loomnet"))
+			if err != nil {
+				return nil, err
+			}
+			vlt = localVlt
+		}
+	}
+	canonicalNodeID := strings.TrimSpace(opts.Env.NodeID)
+	if canonicalNodeID == "" || canonicalNodeID == node.LocalID {
+		if loaded, lErr := node.LoadOrInitNodeID(dataRoot); lErr == nil && loaded != "" && loaded != node.LocalID {
+			canonicalNodeID = loaded
+		}
+	}
+	st, err := config.LoadStore(filepath.Join(dataRoot, "config", "loomnet.json"), defaultPersistedLoomState(canonicalNodeID))
+	if err != nil {
+		return nil, err
+	}
+	cur, _ := st.Get()
+	if cur.NodeID == "" || len(opts.InitialPeers) > 0 {
+		updated, _, uErr := st.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
+			def := defaultPersistedLoomState(canonicalNodeID)
+			if s.NodeID == "" {
+				s.NodeID = def.NodeID
+			}
+			if s.HardwareID == "" {
+				s.HardwareID = def.HardwareID
+			}
+			if s.SelfName == "" {
+				s.SelfName = def.SelfName
+			}
+			for _, p := range opts.InitialPeers {
+				if p.ID != "" && p.SPKIFingerprint != "" {
+					s.Peers, _ = upsertPeerStrictSlice(s.Peers, p, s.NodeID, "")
+				}
+			}
+			return s, nil
+		})
+		if uErr != nil {
+			return nil, uErr
+		}
+		cur = updated
+	}
+
+	id, err := mesh.LoadOrCreateIdentity(parentCtx, vlt, cur.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	listenPort := cur.Direct.ListenPort
+	if opts.ListenPort > 0 {
+		listenPort = opts.ListenPort
+	}
+
+	internalTok := strings.TrimSpace(opts.InternalToken)
+	if internalTok == "" {
+		internalTok = strings.TrimSpace(opts.Env.InternalToken)
+	}
+	rb := loomwire.NewRouteBook()
+	if len(cur.RoutePrefs) > 0 {
+		rb.LoadPreferences(cur.RoutePrefs)
+	}
+
+	ctx, cancel := context.WithCancel(parentCtx)
+	h := &Handler{
+		env: opts.Env, releaseLease: opts.Env.StayAwake("loomnet.quic-mesh"),
+		rootCtx: ctx, rootCancel: cancel, store: st, vault: vlt, identity: id, routeBook: rb,
+		kernelURL: strings.TrimRight(opts.KernelURL, "/"), internalToken: internalTok,
+		hubHTTP: opts.HubHTTPClient, internalHTTP: transport.NewH2CLoopbackClient(),
+		hubConnected: false, probeCache: make(map[string]cachedPeerProbe),
+		hubNodeToMachineID: make(map[string]string),
+		hubSyncedEdges:     make(map[string]string),
+		hubSignalWakeCh:    make(chan struct{}, 1),
+		transportProviders: make(map[string]cachedTransportProvider),
+	}
+	if h.hubHTTP == nil {
+		h.hubHTTP = &http.Client{Timeout: 8 * time.Second}
+	}
+
+	mn, err := mesh.NewMeshNode(ctx, mesh.MeshOptions{
+		SelfID: cur.NodeID, SelfName: cur.SelfName, SelfRole: cur.SelfRole,
+		Identity: id, LocalKernelURL: h.kernelURL, LocalInternalToken: h.internalToken,
+		ListenPort: listenPort, InitialPeers: cur.Peers, RouteBook: rb,
+		OnPeerPaired: func(p mesh.PeerTrust) {
+			_, _, _ = h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
+				if merged, mErr := upsertPeerStrictSlice(s.Peers, p, s.NodeID, id.SPKIFingerprint); mErr == nil {
+					s.Peers = merged
+				}
+				return s, nil
+			})
+			h.syncTrustedPeersToTransportsAsync()
+			go h.publishFleetTopic()
+		},
+		OnTopologyChanged: func() {
+			go h.publishFleetTopic()
+		},
+		ExtStreamOpener: h.openExternalTransportStream,
+	})
+	if err != nil {
+		if h.releaseLease != nil {
+			h.releaseLease()
+		}
+		cancel()
+		return nil, err
+	}
+	mn.SetExternalNeighborsProvider(h.externalDirectNeighbors)
+	mn.SetAccessKnockHandler(h.handleInboundAccessKnock)
+	if len(cur.BlockedTransitIDs) > 0 {
+		mn.LoadBlockedTransits(cur.BlockedTransitIDs)
+	}
+	h.meshNode = mn
+	go h.backgroundLoop(ctx)
+	go h.hubSignalingLoop(ctx)
+	return h, nil
+}
+
+// upsertPeerStrictSlice enforces 1:1 SPKI <-> NodeID deduplication in persistent state without mutating caller backing slices.
+func upsertPeerStrictSlice(inPeers []mesh.PeerTrust, p mesh.PeerTrust, selfID, selfSPKI string) ([]mesh.PeerTrust, error) {
+	peers := slices.Clone(inPeers)
+	spki := strings.ToLower(strings.TrimSpace(p.SPKIFingerprint))
+	id := strings.TrimSpace(p.ID)
+	if id == "" || len(spki) != 64 {
+		return peers, fmt.Errorf("invalid peer id or spki")
+	}
+	if id == selfID || (selfSPKI != "" && strings.EqualFold(spki, selfSPKI)) {
+		return peers, fmt.Errorf("cannot pair node with itself")
+	}
+	if idx := slices.IndexFunc(peers, func(x mesh.PeerTrust) bool { return strings.EqualFold(x.SPKIFingerprint, spki) }); idx >= 0 {
+		prev := peers[idx]
+		for _, ep := range p.Endpoints {
+			ep = strings.TrimSpace(ep)
+			if ep != "" && !slices.Contains(prev.Endpoints, ep) {
+				prev.Endpoints = append([]string{ep}, prev.Endpoints...)
+			}
+		}
+		if strings.TrimSpace(p.Name) != "" {
+			prev.Name = strings.TrimSpace(p.Name)
+		}
+		if strings.TrimSpace(p.Role) != "" {
+			prev.Role = strings.TrimSpace(p.Role)
+		}
+		if strings.TrimSpace(p.OS) != "" {
+			prev.OS = strings.TrimSpace(p.OS)
+		}
+		prev.PublicPin = p.PublicPin
+		prev.Isolated = p.Isolated
+		if p.AllowOutbound != nil {
+			prev.AllowOutbound = mesh.BoolPtr(*p.AllowOutbound)
+		}
+		if p.AllowInbound != nil {
+			prev.AllowInbound = mesh.BoolPtr(*p.AllowInbound)
+		}
+		if p.AllowTransit != nil {
+			prev.AllowTransit = mesh.BoolPtr(*p.AllowTransit)
+		}
+		if p.OutboundAuthState != "" {
+			prev.OutboundAuthState = p.OutboundAuthState
+		}
+		if p.ViaHopNodeID != "" {
+			prev.ViaHopNodeID = p.ViaHopNodeID
+			prev.ViaHopNodeName = p.ViaHopNodeName
+		}
+		if len(p.AllowedScopes) > 0 {
+			prev.AllowedScopes = slices.Clone(p.AllowedScopes)
+		}
+		peers[idx] = prev
+		return peers, nil
+	}
+	if idx := slices.IndexFunc(peers, func(x mesh.PeerTrust) bool { return x.ID == id }); idx >= 0 {
+		return peers, fmt.Errorf("%w: node_id %s already bound to different SPKI", mesh.ErrPeerSPKIConflict, id)
+	}
+	p.SPKIFingerprint = spki
+	if len(p.AllowedScopes) == 0 {
+		p.AllowedScopes = []string{"*"}
+	}
+	return append(peers, p), nil
+}
+
+func (h *Handler) persistVerifiedPeer(p mesh.PeerTrust) (mesh.PeerTrust, error) {
+	canonical, err := h.meshNode.UpsertTrustedPeerStrict(p)
+	if err != nil {
+		return mesh.PeerTrust{}, err
+	}
+	_, _, uErr := h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
+		merged, mErr := upsertPeerStrictSlice(s.Peers, canonical, s.NodeID, h.identity.SPKIFingerprint)
+		if mErr != nil {
+			return s, mErr
+		}
+		s.Peers = merged
+		return s, nil
+	})
+	if uErr != nil {
+		return mesh.PeerTrust{}, uErr
+	}
+	return canonical, nil
+}
+
+func (h *Handler) backgroundLoop(ctx context.Context) {
+	h.refreshAllPeersAsync()
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(80 * time.Millisecond):
+	}
+	signedIn, hubURL := h.resolveHubAuth(ctx)
+	h.hubMu.Lock()
+	h.hubLoggedIn, h.hubConnected, h.hubEndpoint, h.lastCheckedMs = signedIn, false, hubURL, time.Now().UnixMilli()
+	h.hubMu.Unlock()
+	h.refreshTransportProviders(ctx)
+	h.syncTrustedPeersToTransportsAsync()
+	_ = h.reconcileHubTopologyOnce(ctx)
+	h.meshNode.BroadcastTopologyGossip(ctx, h.meshNode.AllDirectNeighbors())
+	h.publishFleetTopic()
+
+	ticker := time.NewTicker(8 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.hubSignalWakeCh:
+			_ = h.reconcileHubTopologyOnce(ctx)
+		case <-ticker.C:
+			h.refreshTransportProviders(ctx)
+			h.refreshAllPeersAsync()
+			_ = h.reconcileHubTopologyOnce(ctx)
+			h.meshNode.BroadcastTopologyGossip(ctx, h.meshNode.AllDirectNeighbors())
+		}
+	}
+}
+
+func (h *Handler) refreshAllPeersAsync() {
+	cur, _ := h.store.Get()
+	for _, p := range cur.Peers {
+		if p.PublicPin == "" && p.OutboundAllowed() && p.OutboundAuthState == "pending" && len(p.Endpoints) > 0 {
+			go h.pollPendingOutboundDecision(p)
+		}
+		if !p.Isolated && len(p.Endpoints) > 0 {
+			if online, _ := h.meshNode.PeerLiveState(p.ID); !online {
+				h.triggerAsyncProbe(p)
+			}
+		}
+	}
+}
+
+func (h *Handler) triggerAsyncProbe(p mesh.PeerTrust) {
+	if p.ID == "" || p.Isolated || p.PublicPin != "" || len(p.Endpoints) == 0 || h.rootCtx.Err() != nil {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	h.probeMu.Lock()
+	entry := h.probeCache[p.ID]
+	if entry.inflight || (entry.probedAtUnixMs > 0 && nowMs-entry.probedAtUnixMs < peerProbeMinPeriod.Milliseconds()) {
+		h.probeMu.Unlock()
+		return
+	}
+	entry.inflight = true
+	h.probeCache[p.ID] = entry
+	h.probeMu.Unlock()
+
+	go func(peer mesh.PeerTrust) {
+		var reachable bool
+		var bestRTT uint32
+		for _, ep := range peer.Endpoints {
+			if _, rtt, err := h.meshNode.ProbeEndpoint(h.rootCtx, ep, peer.SPKIFingerprint); err == nil {
+				reachable, bestRTT = true, rtt
+				h.routeBook.RecordSample(peer.ID, "direct", true, rtt, 0, 0, time.Now().UnixMilli())
+				break
+			}
+		}
+		h.probeMu.Lock()
+		changed := h.probeCache[peer.ID].online != reachable
+		h.probeCache[peer.ID] = cachedPeerProbe{online: reachable, rttMs: bestRTT, probedAtUnixMs: time.Now().UnixMilli()}
+		h.probeMu.Unlock()
+		if changed && h.rootCtx.Err() == nil {
+			h.meshNode.BroadcastTopologyGossip(h.rootCtx, h.meshNode.AllDirectNeighbors())
+			h.publishFleetTopic()
+		}
+	}(p)
+}
+
+func (h *Handler) cachedProbeState(peerID string) (bool, uint32) {
+	h.probeMu.RLock()
+	entry, ok := h.probeCache[peerID]
+	h.probeMu.RUnlock()
+	if !ok || !entry.online || time.Now().UnixMilli()-entry.probedAtUnixMs > peerProbeCacheTTL.Milliseconds() {
+		return false, 0
+	}
+	return true, entry.rttMs
+}
+
+func (h *Handler) Close() {
+	if h.releaseLease != nil {
+		h.releaseLease()
+		h.releaseLease = nil
+	}
+	h.rootCancel()
+	if h.meshNode != nil {
+		h.meshNode.Close()
+	}
+}
+
+func (h *Handler) Mesh() *mesh.MeshNode { return h.meshNode }
+
+func (h *Handler) WrapMux(connectMux http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/loomnet/v1/public" {
+			h.servePublicDirectory(w, r)
+			return
+		}
+		if r.URL.Path == InternalCoordinatorInboundStreamPath && r.Header.Get("X-Vantaloom-Remote-Forward") != "1" {
+			h.serveInternalInboundStream(w, r)
+			return
+		}
+		if r.Header.Get("X-Vantaloom-Remote-Forward") == "1" {
+			ctx := node.ExtractContext(r.Context(), r.Header)
+			targetID := node.TargetNodeFrom(ctx)
+			cur, _ := h.store.Get()
+			if node.IsLocal(targetID, cur.NodeID) {
+				http.Error(w, "loopback forward prevented", http.StatusLoopDetected)
+				return
+			}
+			resp, err := h.dispatchRoundTrip(ctx, targetID, node.QosFrom(ctx), r)
+			if err != nil {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = fmt.Fprintf(w, `{"code":"unavailable","message":%q}`, err.Error())
+				return
+			}
+			transport.ForwardResponse(w, resp)
+			return
+		}
+		connectMux.ServeHTTP(w, r)
+	})
+}

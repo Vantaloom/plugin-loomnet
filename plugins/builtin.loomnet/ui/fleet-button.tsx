@@ -1,0 +1,209 @@
+import * as React from "react"
+import { MonitorIcon, Settings2Icon } from "lucide-react"
+import { useWorkbench } from "@vantaloom/workbench-kernel"
+
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@vantaloom/ui/components/context-menu"
+import { Popover, PopoverContent, PopoverTrigger } from "@vantaloom/ui/components/popover"
+import { cn } from "@vantaloom/ui/lib/utils"
+
+import { SETTINGS_DIALOG_IDS, SETTINGS_EVENTS } from "@vantaloom/plugin-sdk/plugins/settings/extension-points"
+import { Hint } from "@vantaloom/plugin-sdk/shared/hint"
+import { useT } from "@vantaloom/plugin-sdk/shared/i18n"
+import { LOOMNET_SETTINGS_PAGE } from "../../../ui/transport-panels"
+import { MENU_CONTENT_CLASS } from "@vantaloom/plugin-sdk/shared/menu"
+
+import {
+  type LoomnetService,
+  machineDotClass,
+  useLoomnet,
+  useLoomnetValue,
+} from "./api"
+import { NS } from "./i18n"
+import {
+  formatTrafficBytes,
+  formatTrafficRate,
+  hasTrafficActivity,
+  toSafeNumber,
+} from "./traffic-format"
+
+const selectMachines = (service: LoomnetService) => service.machines()
+const selectHub = (service: LoomnetService) => service.hub()
+const selectFleetTraffic = (service: LoomnetService) => service.fleetTraffic()
+const selectLive = (service: LoomnetService) => service.live()
+const NO_MACHINES: never[] = []
+
+export function DeviceConnectionsButton() {
+  const _t = useT(NS)
+  const ctx = useWorkbench()
+  const svc = useLoomnet()
+  const machines = useLoomnetValue(selectMachines, NO_MACHINES)
+  const hub = useLoomnetValue(selectHub, null)
+  const fleetTraffic = useLoomnetValue(selectFleetTraffic, null)
+  const live = useLoomnetValue(selectLive, false)
+  const [open, setOpen] = React.useState(false)
+
+  React.useEffect(() => {
+    if (!open || !svc || !live) return
+    void svc.refresh("local")
+    const timer = window.setInterval(() => {
+      void svc.refresh("local")
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [live, open, svc])
+
+  if (!hub) return null
+  const online = machines.filter((machine) => machine.online).length
+  const showFleetTraffic = machines.length > 1 && hasTrafficActivity(fleetTraffic)
+
+  const openLoomSettings = () => {
+    setOpen(false)
+    ctx.emit(SETTINGS_EVENTS.open, SETTINGS_DIALOG_IDS.extensions, LOOMNET_SETTINGS_PAGE)
+  }
+
+  const notice = !live
+    ? { alert: false, text: _t("status.offlineSnapshot") }
+    : !hub.overlay
+      ? { alert: true, text: _t("status.overlayOff") }
+      : !hub.loggedIn
+        ? { alert: false, text: _t("status.notSignedIn") }
+        : !hub.connected
+          ? {
+              alert: true,
+              text: hub.lastError
+                ? _t("status.hubUnreachableDetail", { error: hub.lastError })
+                : _t("status.hubUnreachable"),
+            }
+          : null
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <ContextMenu>
+        <Hint label={_t("button.label")} side="bottom" sideOffset={8} disabled={open}>
+          <ContextMenuTrigger asChild>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label={_t("button.label")}
+                className={cn(
+                  "flex h-[30px] w-9 items-center justify-center rounded-md text-foreground/62 transition-colors hover:bg-foreground/[0.045] hover:text-foreground dark:text-muted-foreground dark:hover:bg-foreground/[0.07] dark:hover:text-foreground",
+                  open &&
+                    "bg-foreground/[0.075] text-foreground dark:bg-foreground/[0.11] dark:text-foreground"
+                )}
+              >
+                <MonitorIcon className="size-4" />
+              </button>
+            </PopoverTrigger>
+          </ContextMenuTrigger>
+        </Hint>
+        <ContextMenuContent className={MENU_CONTENT_CLASS}>
+          <ContextMenuItem onSelect={() => setOpen(true)}>
+            <MonitorIcon />
+            {_t("action.viewDevices")}
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={openLoomSettings}>
+            <Settings2Icon />
+            {_t("action.openSettings")}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      <PopoverContent
+        align="start"
+        sideOffset={6}
+        className="w-68 max-w-[calc(100vw-16px)] gap-0 rounded-2xl border border-border bg-popover p-1 text-popover-foreground shadow-float"
+      >
+        <div className="flex flex-col">
+          <div className="flex items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-label text-muted-foreground/70">
+            <span>{_t("button.label")}</span>
+            <div className="flex items-center gap-1.5">
+              <span className="tabular-nums">
+                {online}/{machines.length} {_t("state.online")}
+              </span>
+              <Hint label={_t("action.openSettings")} side="bottom">
+                <button
+                  type="button"
+                  aria-label={_t("action.openSettings")}
+                  onClick={openLoomSettings}
+                  className="vtl-press grid size-6 place-items-center rounded-md text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+                >
+                  <Settings2Icon className="size-3.5" />
+                </button>
+              </Hint>
+            </div>
+          </div>
+          {notice ? (
+            <Hint label={notice.text} side="right">
+              <div
+                className={cn(
+                  "truncate px-2.5 pb-0.5 text-label",
+                  notice.alert ? "text-destructive" : "text-muted-foreground/70"
+                )}
+              >
+                {notice.text}
+              </div>
+            </Hint>
+          ) : null}
+          <div className="max-h-72 overflow-y-auto">
+            {machines.map((row) => {
+              const pathInfo =
+                row.activePathNames && row.activePathNames.length >= 3
+                  ? ` (${row.activePathNames.join(" / ")})`
+                  : ""
+              const tfSuffix =
+                !row.isSelf && hasTrafficActivity(row.traffic)
+                  ? ` · ${_t("fleet.trafficTotals", {
+                      tx: formatTrafficBytes(row.traffic?.txBytes),
+                      rx: formatTrafficBytes(row.traffic?.rxBytes),
+                    })}`
+                  : ""
+              const hintLabel = row.role
+                ? `${row.name} · ${row.role}${pathInfo}${tfSuffix}`
+                : `${row.name}${pathInfo}${tfSuffix}`
+              return (
+                <Hint key={row.id} label={hintLabel} side="right">
+                  <div className="flex min-h-[26px] w-full items-center gap-2 rounded-md px-2.5 text-left text-body">
+                    <span className="min-w-0 flex-1 truncate text-foreground">{row.name}</span>
+                    <span className="flex shrink-0 items-center gap-1.5 text-label text-muted-foreground">
+                      <span aria-hidden className={cn("size-1.5 rounded-full", machineDotClass(row))} />
+                      <span>{row.statusText}</span>
+                      {row.latencyMs !== undefined ? (
+                        <span className="tabular-nums">{row.latencyMs}ms</span>
+                      ) : null}
+                    </span>
+                  </div>
+                </Hint>
+              )
+            })}
+          </div>
+          {showFleetTraffic && fleetTraffic ? (
+            <Hint
+              label={_t("fleet.trafficHint", {
+                tx: formatTrafficBytes(fleetTraffic.txBytes),
+                rx: formatTrafficBytes(fleetTraffic.rxBytes),
+                streams: String(toSafeNumber(fleetTraffic.totalStreams)),
+                errors: String(toSafeNumber(fleetTraffic.errorCount)),
+              })}
+              side="right"
+            >
+              <div className="mt-1 flex items-center justify-between gap-2 border-t border-border/60 px-2.5 pt-1.5 pb-0.5 font-mono text-caption text-muted-foreground tabular-nums">
+                <span className="truncate">
+                  {_t("fleet.trafficRates", {
+                    tx: formatTrafficRate(fleetTraffic.txBytesPerSec),
+                    rx: formatTrafficRate(fleetTraffic.rxBytesPerSec),
+                  })}
+                </span>
+                <span className="shrink-0">
+                  {_t("fleet.trafficStreams", { active: String(fleetTraffic.activeStreams) })}
+                </span>
+              </div>
+            </Hint>
+          ) : null}
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}

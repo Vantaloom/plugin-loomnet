@@ -1,0 +1,36 @@
+{
+  "id": "builtin.loomnet-public",
+  "name": "公网直连",
+  "summary": "同账号电脑之间的公网直连和转发",
+  "description": "同一账号的电脑经公网地址加密直连，也可以经其中一台转发。",
+  "hasSettings": true,
+  "locked": false,
+  "defaultEnabled": true,
+  "program": "loomnet",
+  "grants": [
+    "peer-ingress",
+    "tool-approval"
+  ],
+  "optionalInject": [
+    "loomnet"
+  ],
+  "routes": [
+    "/vantaloom.plugins.loomnet_public.v1.LoomNetPublicService/"
+  ],
+  "access": {
+    "/vantaloom.plugins.loomnet_public.v1.LoomNetPublicService/": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomTransportProviderService/": [
+      "plugins"
+    ]
+  },
+  "provides": [
+    "loomnet.transport.public"
+  ],
+  "frontend": {
+    "entry": "web/index.mjs",
+    "css": "web/style.css"
+  }
+}

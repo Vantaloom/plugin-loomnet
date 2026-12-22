@@ -1,0 +1,42 @@
+import { ZapIcon } from "lucide-react"
+import type { Context } from "@vantaloom/workbench-kernel"
+
+import {
+  LOOMNET_SETTINGS_PAGE,
+  LOOMNET_TRANSPORT_PANELS,
+  type LoomnetTransportPanelEntry,
+} from "../../../ui/transport-panels"
+import {
+  SETTINGS_DIALOG_IDS,
+  settingsPagesList,
+  type SettingsPageEntry,
+} from "@vantaloom/plugin-sdk/plugins/settings/extension-points"
+import { registerMessages, t } from "@vantaloom/plugin-sdk/shared/i18n"
+
+import { MESSAGES, NS } from "./i18n"
+import { LoomNetP2pPanel, LoomNetP2pStandalonePage } from "./panel"
+
+export const inject = ["ui", "backend"]
+
+export function apply(ctx: Context): void {
+  ctx.effect(() => registerMessages(NS, MESSAGES, "builtin.loomnet-p2p"))
+  ctx.ui.contribute<LoomnetTransportPanelEntry>(LOOMNET_TRANSPORT_PANELS, {
+    id: "p2p",
+    order: 20,
+    label: t(NS, "tab.label"),
+    icon: ZapIcon,
+    render: (props) => <LoomNetP2pPanel {...props} />,
+  })
+  ctx.ui.contribute<SettingsPageEntry>(settingsPagesList(SETTINGS_DIALOG_IDS.extensions), {
+    id: "loomnet-p2p",
+    parent: LOOMNET_SETTINGS_PAGE,
+    group: "extensions",
+    order: 27,
+    scope: "user",
+    label: t(NS, "tab.label"),
+    icon: ZapIcon,
+    description: t(NS, "settings.description"),
+    mode: "scroll",
+    render: () => <LoomNetP2pStandalonePage />,
+  })
+}

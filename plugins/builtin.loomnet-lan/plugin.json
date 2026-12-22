@@ -1,0 +1,48 @@
+{
+  "id": "builtin.loomnet-lan",
+  "name": "同一局域网与直连",
+  "summary": "同一网段自动发现，输入配对码连接",
+  "description": "自动发现同一局域网的电脑，输入 6 位配对码连接，也可以用路由器端口映射直连。",
+  "hasSettings": true,
+  "locked": false,
+  "defaultEnabled": true,
+  "program": "loomnet",
+  "grants": [
+    "peer-ingress",
+    "tool-approval"
+  ],
+  "optionalInject": [
+    "loomnet"
+  ],
+  "routes": [
+    "/vantaloom.plugins.loomnet_lan.v1.LoomNetLanService/"
+  ],
+  "access": {
+    "/vantaloom.plugins.loomnet_lan.v1.LoomNetLanService/UpdateLanConfig": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet_lan.v1.LoomNetLanService/GenerateLanPairingTicket": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet_lan.v1.LoomNetLanService/ConnectLanPeer": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet_lan.v1.LoomNetLanService/ProbeLanEndpoint": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomTransportProviderService/": [
+      "plugins"
+    ]
+  },
+  "provides": [
+    "loomnet.transport.lan"
+  ],
+  "frontend": {
+    "entry": "web/index.mjs",
+    "css": "web/style.css"
+  }
+}

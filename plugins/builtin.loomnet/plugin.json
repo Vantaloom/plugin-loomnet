@@ -1,0 +1,83 @@
+{
+  "id": "builtin.loomnet",
+  "name": "多机互联",
+  "summary": "连接几台电脑",
+  "description": "管理连着的电脑：配对、授权、隔离，自动选择最快的路线。",
+  "hasSettings": true,
+  "locked": false,
+  "defaultEnabled": true,
+  "program": "loomnet",
+  "grants": [
+    "peer-ingress",
+    "tool-approval",
+    "hub-machines"
+  ],
+  "optionalInject": [
+    "account"
+  ],
+  "routes": [
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/",
+    "/vantaloom.plugins.loomnet.v1.LoomNetCoordinatorService/"
+  ],
+  "access": {
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/UpdateLocalNodeProfile": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/UpdateDirectIngress": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/ProbeDirectIngress": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/GeneratePairingTicket": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/ConnectPeerTicket": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/RemovePeerMachine": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/SetMachineIsolation": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/SetPeerRoutePreference": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/RequestDirectionalAccess": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/DecideInboundAccess": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetService/RevokeDirectionalAccess": [
+      "pages",
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetCoordinatorService/": [
+      "plugins"
+    ],
+    "/vantaloom.plugins.loomnet.v1.LoomNetCoordinatorService/RelayP2pSignalingOverMesh": [
+      "plugins",
+      "peers"
+    ]
+  },
+  "provides": [
+    "loomnet",
+    "loomnet.remote-transport"
+  ],
+  "frontend": {
+    "entry": "web/index.mjs",
+    "css": "web/style.css"
+  }
+}

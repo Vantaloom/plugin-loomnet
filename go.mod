@@ -1,0 +1,25 @@
+module vantaloom.dev/plugins/loomnet
+
+go 1.26.0
+
+require (
+	connectrpc.com/connect v1.21.1
+	github.com/hashicorp/yamux v0.1.2
+	github.com/quic-go/quic-go v0.60.0
+	golang.org/x/net v0.55.0
+	google.golang.org/protobuf v1.36.12
+	vantaloom.dev/proto v0.0.0
+	vantaloom.dev/sdk/go v0.0.0
+)
+
+require (
+	github.com/planetscale/vtprotobuf v0.6.0 // indirect
+	golang.org/x/crypto v0.51.0 // indirect
+	golang.org/x/sys v0.45.0 // indirect
+	golang.org/x/text v0.37.0 // indirect
+)
+
+replace (
+	vantaloom.dev/proto => ../../Vantaloom-ui/proto/gen/go
+	vantaloom.dev/sdk/go => ../../Vantaloom-ui/sdk/go
+)
