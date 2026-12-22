@@ -47,7 +47,8 @@ export class LoomnetFleetService extends Service implements LoomnetService {
   private hasRpcSnapshot = false
   private syncedBootKey: string | null = null
   private lastTopicRef: FleetSummary | null = null
-  private accountEpoch = 0
+  /** 换账号或停用后加一，晚到的回答作废。 */
+  private epoch = 0
   private readonly listeners = new Set<() => void>()
 
   constructor(ctx: Context) {
@@ -86,7 +87,7 @@ export class LoomnetFleetService extends Service implements LoomnetService {
     onBackendChange()
 
     ctx.on?.("backend/account-switched", () => {
-      this.accountEpoch++
+      this.epoch++
       this.syncedBootKey = null
       this.hasRpcSnapshot = false
       this.lastTopicRef = null
@@ -100,6 +101,7 @@ export class LoomnetFleetService extends Service implements LoomnetService {
 
     ctx.effect(
       () => () => {
+        this.epoch++
         unsubConn()
         unsubTopic()
       },
@@ -204,7 +206,7 @@ export class LoomnetFleetService extends Service implements LoomnetService {
   private async pullSnapshot(nodeId = "local"): Promise<void> {
     if (!this.isConnectV1()) return
     const clean = this.normNode(nodeId)
-    const epoch = this.accountEpoch
+    const epoch = this.epoch
     try {
       const res = await this.rpc().getFleetSnapshot(
         create(GetFleetSnapshotRequestSchema, {
@@ -212,9 +214,10 @@ export class LoomnetFleetService extends Service implements LoomnetService {
         }),
         { headers: this.nodeHeaders(clean) }
       )
-      if (this.accountEpoch !== epoch) return
+      if (this.epoch !== epoch) return
       this.applySnapshot(clean, res.snapshot)
     } catch (err) {
+      if (this.epoch !== epoch) return
       this.ctx.shell?.record(
         "loomnet",
         `读取设备拓扑快照失败 (${clean}): ${err instanceof Error ? err.message : String(err)}`
