@@ -43,13 +43,13 @@ func (h *handler) save(c *api.PublicConfig) error {
 		return errors.New("请选择在线网卡")
 	}
 	h.mu.Lock()
-	ready := h.ready()
+	ready, open := h.ready(), c.Listen && h.keepOpen // 开着的入口改完设置接着开
 	h.mu.Unlock()
 	if !ready {
 		return errors.New("需要先登录并同步 Hub")
 	}
 	c.Allowed = nil // 旧界面还会带上。谁能连由 Hub 上批准的连线决定
-	return h.listenWith(c, false)
+	return h.listenWith(c, open)
 }
 
 func (h *handler) withdraw() {

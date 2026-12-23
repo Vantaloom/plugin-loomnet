@@ -168,9 +168,12 @@ func TestTheEntryWaitsForAnApprovedDevice(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	hub.approved = 1
-	h.tick()
+	h.refresh("sync")
 	if !control(t, h, "status", 0).Published {
-		t.Fatal("not published after the approval")
+		t.Fatal("not published right after the approval")
+	}
+	if got := strings.Count(strings.Join(hub.actions, " "), "test"); got != 1 {
+		t.Fatalf("the open entry was tested %d times", got)
 	}
 }
 

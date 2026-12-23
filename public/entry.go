@@ -20,6 +20,8 @@ const (
 	oldPort     = 48443 // 3.1 及更早的默认值
 	// Hub 每台设备十秒内只回连一次。
 	testInterval = 11 * time.Second
+	// 测通的结果 Hub 认两分钟。
+	testValid = 100 * time.Second
 )
 
 // 443 被占用时依次建议的端口，都是常见的备用 HTTPS 端口。
@@ -219,7 +221,15 @@ func (h *handler) verify(ctx context.Context) error {
 	if approved == 0 {
 		return nil
 	}
-	if d, err = h.fetch(ctx, "publish"); err != nil {
+	return h.publish(ctx)
+}
+
+func (h *handler) publish(ctx context.Context) error {
+	d, err := h.fetch(ctx, "publish")
+	if err != nil {
+		h.mu.Lock()
+		h.entryOK = false // Hub 不认了，下次重测
+		h.mu.Unlock()
 		return err
 	}
 	h.mu.Lock()
@@ -275,6 +285,12 @@ func (h *handler) keepEntry(ctx context.Context) error {
 	}
 	if h.dir.Published || h.withdrawPending || h.entryOK && h.approved == 0 {
 		return nil
+	}
+	if h.entryOK && time.Since(h.tested) < testValid { // 测过之后才有人被批准，不用重测
+		h.mu.Unlock()
+		err := h.publish(ctx)
+		h.mu.Lock()
+		return err
 	}
 	if time.Since(h.tested) < max(testInterval, h.testWait) {
 		return h.entryIssue // 还没到再试的时候，原因不变
