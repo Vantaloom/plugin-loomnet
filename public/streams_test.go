@@ -10,13 +10,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 	v1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
-	"vantaloom.dev/sdk/go/config"
 	"vantaloom.dev/sdk/go/loomwire"
 	"vantaloom.dev/sdk/go/plugin"
 )
@@ -47,23 +44,16 @@ func TestRemovedDevicePreservesOtherStreams(t *testing.T) {
 			http.Error(w, `{"error":"只允许同账号的其他设备"}`, 403)
 			return
 		}
-		if cmd.Action != "status" || len(cmd.Allowed)+len(cmd.Links) != 0 {
+		if cmd.Action != "status" || len(cmd.Links) != 0 {
 			t.Errorf("unexpected status request: %+v", cmd)
 		}
+		w.Header().Set(approvedHeader, "2")
 		json.NewEncoder(w).Encode(dir)
 	}))
 	defer srv.Close()
 	h := newHandler(t.Context(), plugin.RuntimeEnv{KernelURL: srv.URL})
-	h.cfg.Allowed = []string{"a", "gone", "b"}
 	h.dir = dir
 	h.coordinator = srv.Client()
-	store, err := config.LoadStore(filepath.Join(t.TempDir(), "public.json"), settings{
-		Account: "u/self", Endpoint: dir.Endpoint, Config: h.cfg,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.store = store
 	live := h.track(route, true)
 	defer live.stop()
 	next, err := h.fetch(t.Context(), "sync")
@@ -72,13 +62,8 @@ func TestRemovedDevicePreservesOtherStreams(t *testing.T) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if err := h.pruneAllowed(next); err != nil {
-		t.Fatal(err)
-	}
 	h.apply(next)
-	saved, _ := h.store.Get()
-	if !slices.Equal(saved.Config.Allowed, []string{"a", "b"}) || saved.Endpoint != dir.Endpoint ||
-		h.withdrawPending || !h.dir.Published || live.ctx.Err() != nil {
+	if h.withdrawPending || !h.dir.Published || live.ctx.Err() != nil {
 		t.Fatal("device removal disrupted remaining devices")
 	}
 }
@@ -130,7 +115,6 @@ func TestPublicOnly(t *testing.T) {
 		}
 		h.listener = ln
 		h.cfg.Relay = true
-		h.cfg.Allowed = []string{"a", "c"}
 		h.cfg.Mbps = 2
 		h.cfg.Limit = 1
 		item := devices[name]
@@ -138,7 +122,7 @@ func TestPublicOnly(t *testing.T) {
 		devices[name] = item
 		dir := snapshot(name)
 		dir.Published = true
-		dir.Accept = h.cfg.Allowed
+		dir.Accept = []string{"a", "c"}
 		h.offline = false
 		h.dir = dir
 	}

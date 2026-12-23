@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"time"
+	"vantaloom.dev/plugins/loomnet/reason"
 	"vantaloom.dev/sdk/go/loomwire"
 )
 
@@ -59,13 +60,16 @@ func (h *handler) handshake(ln net.Listener, c net.Conn) {
 	h.mu.Unlock()
 	cfg := id.ServerTLSConfig(linkProtocol)
 	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		if slices.Equal(hello.SupportedProtos, []string{checkProtocol}) {
+		switch {
+		case slices.Equal(hello.SupportedProtos, []string{checkProtocol}):
 			return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{id.Certificate}, NextProtos: []string{checkProtocol}}, nil
+		case slices.Contains(hello.SupportedProtos, linkProtocol): // 旧版本直接连，不经网页那一层
+			return nil, nil
 		}
-		return nil, nil
+		return webServerConfig(id), nil
 	}
 	secure := tls.Server(c, cfg)
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(entryTimeout))
 	if err := secure.HandshakeContext(h.ctx); err != nil {
 		c.Close()
 		return
@@ -80,35 +84,45 @@ func (h *handler) handshake(ln net.Listener, c net.Conn) {
 		}
 		return
 	}
-	fp, err := loomwire.PeerSPKIFromTLS(state)
-	if err != nil || state.NegotiatedProtocol != linkProtocol {
-		secure.Close()
+	if state.NegotiatedProtocol != linkProtocol {
+		c.SetDeadline(time.Time{})
+		h.serveWeb(ln, id, secure)
 		return
+	}
+	h.admit(ln, secure)
+}
+
+// admit 只收 Hub 目录里允许连进来的设备，按密钥认。
+func (h *handler) admit(ln net.Listener, secure *tls.Conn) *link {
+	fp, err := loomwire.PeerSPKIFromTLS(secure.ConnectionState())
+	if err != nil {
+		secure.Close()
+		return nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.listener == ln && h.ready() && h.dir.Published {
 		for _, peer := range h.dir.Accept {
 			if h.dir.Peers[peer].FP == fp {
-				h.attach(secure, h.dir.Peers[peer], false)
-				return
+				return h.attach(secure, h.dir.Peers[peer], false)
 			}
 		}
 	}
 	secure.Close()
+	return nil
 }
 
 func (h *handler) dial(p device, id *loomwire.Identity) {
 	defer func() { h.mu.Lock(); delete(h.dialing, p.ID); h.mu.Unlock() }()
-	ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(h.ctx, entryTimeout)
 	defer cancel()
-	dialer := tls.Dialer{Config: id.ClientTLSConfig(p.FP, linkProtocol)}
-	conn, err := dialer.DialContext(ctx, "tcp", p.Address)
-	if err != nil {
-		return
-	}
+	conn, err := h.connect(ctx, p, id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if err != nil {
+		h.failed(p, err)
+		return
+	}
 	if !h.ready() || h.dir.Peers[p.ID] != p || h.identity.SPKIFingerprint != id.SPKIFingerprint {
 		conn.Close()
 		return
@@ -120,10 +134,34 @@ func (h *handler) ready() bool {
 	return !h.offline && time.Now().UnixMilli() < h.dir.Deadline && h.ctx.Err() == nil
 }
 
-func (h *handler) attach(conn net.Conn, p device, outbound bool) {
+// dialFailure 记住上一次连不上的原因，并把重试间隔逐渐拉长到半分钟。
+type dialFailure struct {
+	address string
+	err     error
+	wait    time.Duration
+	next    time.Time
+}
+
+func (h *handler) failed(p device, err error) {
+	f := h.failures[p.ID]
+	if f.address != p.Address {
+		f = dialFailure{address: p.Address}
+	}
+	f.err = err
+	f.wait = min(30*time.Second, max(2*time.Second, 2*f.wait))
+	f.next = time.Now().Add(f.wait)
+	h.failures[p.ID] = f
+}
+
+func (h *handler) resting(p device) bool {
+	f := h.failures[p.ID]
+	return f.address == p.Address && time.Now().Before(f.next)
+}
+
+func (h *handler) attach(conn net.Conn, p device, outbound bool) *link {
 	if old := h.links[p.ID]; old != nil && !old.session.IsClosed() {
 		conn.Close()
-		return
+		return nil
 	}
 	conn.SetDeadline(time.Time{})
 	cfg := yamux.DefaultConfig()
@@ -139,12 +177,14 @@ func (h *handler) attach(conn net.Conn, p device, outbound bool) {
 	session, err := start(conn, cfg)
 	if err != nil {
 		conn.Close()
-		return
+		return nil
 	}
 	l := &link{session: session, fp: p.FP, address: p.Address, outbound: outbound, started: time.Now().UnixMilli()}
 	h.links[p.ID] = l
+	delete(h.yielded, p.ID)
 	go h.receive(p.ID, l)
 	go l.measure()
+	return l
 }
 
 func (l *link) measure() {
@@ -174,6 +214,12 @@ func (h *handler) receive(peer string, l *link) {
 		h.mu.Lock()
 		if h.links[peer] == l {
 			delete(h.links, peer)
+			// 对方不接受这台设备时，先完成握手再断开，所以刚接通就断也算没连上。
+			if l.outbound && time.Since(time.UnixMilli(l.started)) < 3*time.Second && h.ctx.Err() == nil {
+				h.failed(h.dir.Peers[peer], reason.New(reason.EntryBlocked, "刚接通就被断开"))
+			} else {
+				delete(h.failures, peer)
+			}
 		}
 		h.mu.Unlock()
 		l.session.Close()

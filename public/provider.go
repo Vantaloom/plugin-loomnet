@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"vantaloom.dev/plugins/loomnet/delivery"
+	"vantaloom.dev/plugins/loomnet/reason"
 	v1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 	"vantaloom.dev/sdk/go/transport"
@@ -84,16 +85,54 @@ func (h *handler) choices(peer string) []pathGrant {
 	return result
 }
 
+// unreachable 说明公网这条路为什么到不了 p。没有入口可用时返回 nil，由别的线路说明。
+func (h *handler) unreachable(p *v1.TrustedPeerRecord) error {
+	if !h.ready() || p.Isolated || !p.AllowOutbound {
+		return nil
+	}
+	target := ""
+	for id, d := range h.dir.Peers {
+		if d.FP == p.SpkiFingerprint {
+			target = id
+		}
+	}
+	if target == "" {
+		return nil
+	}
+	if relay := h.dir.Pins[target]; relay != "" {
+		name := h.dir.Peers[relay].Name
+		switch {
+		case h.dir.Peers[relay].Address == "":
+			return reason.New(reason.RelayUnavailable, name)
+		case h.links[relay] == nil:
+			return h.failures[relay].err
+		}
+		return reason.New(reason.RelayHandshake, name)
+	}
+	if h.dir.Peers[target].Address != "" {
+		return h.failures[target].err
+	}
+	for id, d := range h.dir.Peers {
+		if d.Address != "" && h.links[id] == nil && h.failures[id].err != nil {
+			return h.failures[id].err
+		}
+	}
+	return nil
+}
+
 func (h *handler) DescribeTransport(_ context.Context, r *connect.Request[v1.DescribeTransportRequest]) (*connect.Response[v1.DescribeTransportResponse], error) {
 	if !coordinator(r.Header()) {
 		return nil, denied()
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	out := &v1.DescribeTransportResponse{Summary: &v1.LoomTransportProviderSummary{ProviderId: "public", PluginId: pluginID, DisplayName: "公网直连", Enabled: true, Healthy: h.ready(), Transport: publicKind, StatusDetail: h.issue}}
+	out := &v1.DescribeTransportResponse{Summary: &v1.LoomTransportProviderSummary{ProviderId: "public", PluginId: pluginID, DisplayName: "公网直连", Enabled: true, Healthy: h.ready(), Transport: publicKind, StatusDetail: h.problem()}}
 	for _, p := range h.trusted {
 		choices := h.choices(p.Id)
 		if len(choices) == 0 {
+			if err := h.unreachable(p); err != nil {
+				out.Links = append(out.Links, &v1.TransportPeerLink{PeerId: p.Id, SpkiFingerprint: p.SpkiFingerprint, Transport: publicKind, Detail: err.Error()})
+			}
 			continue
 		}
 		g := choices[0]

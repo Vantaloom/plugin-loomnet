@@ -99,7 +99,7 @@ func (h *handler) incoming(peer string, l *link, st *yamux.Stream) {
 				active++
 			}
 		}
-		if peer != g.From || next == nil || !h.dir.Published || !c.Relay || active >= int(c.Limit) || !slices.Contains(c.Allowed, g.From) || !slices.Contains(c.Allowed, g.To) {
+		if peer != g.From || next == nil || !h.dir.Published || !c.Relay || active >= int(c.Limit) || !slices.Contains(h.dir.Accept, g.From) || !slices.Contains(h.dir.Accept, g.To) {
 			h.mu.Unlock()
 			return
 		}

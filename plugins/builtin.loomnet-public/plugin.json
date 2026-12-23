@@ -19,7 +19,8 @@
     "tool-approval"
   ],
   "optionalInject": [
-    "loomnet"
+    "loomnet",
+    "network.proxy"
   ],
   "routes": [
     "/vantaloom.plugins.loomnet_public.v1.LoomNetPublicService/"
