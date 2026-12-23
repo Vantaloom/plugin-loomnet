@@ -220,7 +220,7 @@ func (h *Handler) buildSnapshot() *loomnetv1.LoomNetSnapshot {
 		Hub: &loomnetv1.LoomHubStatus{
 			LoggedIn: hubLoggedIn, Connected: hubConnected, OverlayActive: listenAddr != "",
 			HubEndpoint: hubEndpoint, MachineId: hubMachineID, SpkiFingerprint: h.identity.SPKIFingerprint,
-			QuicListenAddr: listenAddr, LastCheckedUnixMs: lastCheckedMs,
+			QuicListenAddr: listenAddr, LastCheckedUnixMs: lastCheckedMs, LastError: h.hubProblem(),
 		},
 		DirectConfig: &loomnetv1.DirectIngressConfig{
 			Enabled: cur.Direct.Enabled, PublicHostPort: cur.Direct.PublicHostPort, ListenPort: cur.Direct.ListenPort,

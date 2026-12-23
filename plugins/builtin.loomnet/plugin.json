@@ -20,7 +20,8 @@
     "hub-machines"
   ],
   "optionalInject": [
-    "account"
+    "account",
+    "network.proxy"
   ],
   "routes": [
     "/vantaloom.plugins.loomnet.v1.LoomNetService/",

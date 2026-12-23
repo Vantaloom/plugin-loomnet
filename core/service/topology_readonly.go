@@ -20,7 +20,10 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/websocket"
+
 	"vantaloom.dev/plugins/loomnet/core/mesh"
+	"vantaloom.dev/plugins/loomnet/egress"
 	"vantaloom.dev/plugins/loomnet/reason"
 	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1/loomnetv1connect"
 	"vantaloom.dev/sdk/go/config"
@@ -100,6 +103,7 @@ type Options struct {
 	HubHTTPClient *http.Client
 	ListenPort    uint32
 	InitialPeers  []mesh.PeerTrust
+	Proxy         egress.Proxy // 空着用用户的默认代理
 }
 
 type cachedPeerProbe struct {
@@ -131,7 +135,13 @@ type Handler struct {
 	hubLoggedIn        bool
 	hubConnected       bool
 	hubEndpoint        string
-	hubLastError       string
+	hubLastError       string // 信令的问题
+	hubSyncError       error  // 同步设备和连线的问题
+	hubWS              *websocket.Conn
+	proxy              egress.Proxy
+	hubPresence        map[string]bool   // 密钥指纹 → 在不在 Hub 上（包括经别的电脑转达的）
+	hubGrants          []hubGrant        // 账号里批准过的连线
+	hubReported        map[string]string // 连线 → 发起的一端报给 Hub 的原因
 	lastCheckedMs      int64
 	hubNodeToMachineID map[string]string
 	hubSyncedEdges     map[string]string
@@ -215,11 +225,14 @@ func NewHandler(parentCtx context.Context, dataRoot string, opts Options) (*Hand
 		rootCtx: ctx, rootCancel: cancel, store: st, vault: vlt, identity: id, routeBook: rb,
 		kernelURL: strings.TrimRight(opts.KernelURL, "/"), internalToken: internalTok,
 		hubHTTP: opts.HubHTTPClient, internalHTTP: transport.NewH2CLoopbackClient(),
-		hubConnected: false, probeCache: make(map[string]cachedPeerProbe),
+		proxy: egress.Default(opts.Env), probeCache: make(map[string]cachedPeerProbe),
 		hubNodeToMachineID: make(map[string]string),
 		hubSyncedEdges:     make(map[string]string),
 		hubSignalWakeCh:    make(chan struct{}, 1),
 		transportProviders: make(map[string]cachedTransportProvider),
+	}
+	if opts.Proxy != nil {
+		h.proxy = opts.Proxy
 	}
 	if h.hubHTTP == nil {
 		h.hubHTTP = &http.Client{Timeout: 8 * time.Second}
@@ -350,13 +363,9 @@ func (h *Handler) backgroundLoop(ctx context.Context) {
 		return
 	case <-time.After(80 * time.Millisecond):
 	}
-	signedIn, hubURL := h.resolveHubAuth(ctx)
-	h.hubMu.Lock()
-	h.hubLoggedIn, h.hubConnected, h.hubEndpoint, h.lastCheckedMs = signedIn, false, hubURL, time.Now().UnixMilli()
-	h.hubMu.Unlock()
 	h.refreshTransportProviders(ctx)
 	h.syncTrustedPeersToTransportsAsync()
-	_ = h.reconcileHubTopologyOnce(ctx)
+	h.syncHub(ctx)
 	h.meshNode.BroadcastTopologyGossip(ctx, h.meshNode.AllDirectNeighbors())
 	h.publishFleetTopic()
 
@@ -367,11 +376,11 @@ func (h *Handler) backgroundLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-h.hubSignalWakeCh:
-			_ = h.reconcileHubTopologyOnce(ctx)
+			h.syncHub(ctx)
 		case <-ticker.C:
 			h.refreshTransportProviders(ctx)
 			h.refreshAllPeersAsync()
-			_ = h.reconcileHubTopologyOnce(ctx)
+			h.syncHub(ctx)
 			h.meshNode.BroadcastTopologyGossip(ctx, h.meshNode.AllDirectNeighbors())
 		}
 	}

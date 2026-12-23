@@ -117,14 +117,8 @@ func (h *Handler) buildDirectionalTopologyView(
 			aState := authStateToProto(p.OutboundAuthState)
 			connOK := online && aState == loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_GRANTED
 			var lastErr string
-			if aState == loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_PENDING {
-				lastErr = "等待对端接受单向访问授权"
-			} else if aState == loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_DENIED {
-				lastErr = "对端拒绝了访问请求"
-			} else if !online && p.PublicPin != "" {
-				lastErr = "指定公网跳板不可用"
-			} else if !online {
-				lastErr = "已授权但当前链路不可达"
+			if !connOK {
+				lastErr = h.outboundProblem(p)
 			}
 			outbound = append(outbound, &loomnetv1.LoomDirectionalEdge{
 				EdgeId:              cur.NodeID + "->" + p.ID,
@@ -150,6 +144,10 @@ func (h *Handler) buildDirectionalTopologyView(
 		}
 
 		if p.InboundAllowed() {
+			var lastErr string
+			if !online {
+				lastErr = h.inboundProblem(p, cur.HubMachineID)
+			}
 			inbound = append(inbound, &loomnetv1.LoomDirectionalEdge{
 				EdgeId:              p.ID + "->" + cur.NodeID,
 				FromNodeId:          p.ID,
@@ -164,6 +162,7 @@ func (h *Handler) buildDirectionalTopologyView(
 				RttMs:               rtt,
 				Traffic:             traffic,
 				LastHandshakeUnixMs: lastHandshakeMs,
+				LastError:           lastErr,
 				UpdatedAtUnixMs:     nowMs,
 			})
 		}

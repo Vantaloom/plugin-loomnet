@@ -231,7 +231,8 @@ func (h *Handler) buildRoutesForPeer(selfID, selfName string, peerID, peerName, 
 		if !tp.summary.GetEnabled() {
 			continue
 		}
-		if lnk, ok := tp.links[peerID]; ok {
+		// 没连上、只带着原因的那种不是一条线路。
+		if lnk, ok := tp.links[peerID]; ok && (lnk.GetConnected() || reason.Parse(lnk.GetDetail()) == nil) {
 			trKind := lnk.GetTransport()
 			if trKind == loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_UNSPECIFIED {
 				if provID == "lan" {

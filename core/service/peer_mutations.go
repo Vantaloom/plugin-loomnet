@@ -14,12 +14,9 @@ import (
 	"connectrpc.com/connect"
 
 	"vantaloom.dev/plugins/loomnet/core/mesh"
-	accountv1 "vantaloom.dev/proto/gen/vantaloom/plugins/account/v1"
-	"vantaloom.dev/proto/gen/vantaloom/plugins/account/v1/accountv1connect"
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/sdk/go/node"
 	"vantaloom.dev/sdk/go/plugin"
-	"vantaloom.dev/sdk/go/transport"
 )
 
 const defaultPairingTicketTTL = 10 * time.Minute
@@ -404,19 +401,4 @@ func (h *Handler) publishFleetTopic() {
 		env = plugin.RuntimeEnv{PluginID: "builtin.loomnet", KernelURL: h.kernelURL, InternalToken: h.internalToken, BaseClient: h.hubHTTP}
 	}
 	_ = env.PublishTopic(ctx, "loomnet.fleet", topicData)
-}
-
-func (h *Handler) resolveHubAuth(ctx context.Context) (bool, string) {
-	if h.kernelURL == "" || h.internalToken == "" {
-		return false, ""
-	}
-	capHC := transport.CapabilityHTTPClient(h.hubHTTP, "account", h.internalToken, "builtin.loomnet")
-	accCli := accountv1connect.NewAccountServiceClient(capHC, h.kernelURL, transport.DefaultConnectOptions()...)
-	req := connect.NewRequest(&accountv1.ResolveInternalHubTokenRequest{})
-	req.Header().Set("X-Vantaloom-Internal-Token", h.internalToken)
-	res, err := accCli.ResolveInternalHubToken(ctx, req)
-	if err != nil {
-		return false, ""
-	}
-	return res.Msg.SignedIn, strings.TrimRight(res.Msg.HubEndpoint, "/")
 }

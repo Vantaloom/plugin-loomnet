@@ -18,9 +18,9 @@ import (
 	"connectrpc.com/connect"
 	"golang.org/x/net/websocket"
 
+	"vantaloom.dev/plugins/loomnet/reason"
 	accountv1 "vantaloom.dev/proto/gen/vantaloom/plugins/account/v1"
 	"vantaloom.dev/proto/gen/vantaloom/plugins/account/v1/accountv1connect"
-	"vantaloom.dev/sdk/go/hubroute"
 	"vantaloom.dev/sdk/go/transport"
 )
 
@@ -34,6 +34,8 @@ type hubPeerInfoDTO struct {
 	OverlayFingerprint string   `json:"overlayFingerprint"`
 	SPKIFingerprint    string   `json:"spkiFingerprint"`
 	OverlayEndpoints   []string `json:"overlayEndpoints"`
+	HubConnected       bool     `json:"hubConnected"`
+	HubViaMachineID    string   `json:"hubViaMachineId"`
 }
 
 type hubTopologyEdgeDTO struct {
@@ -49,6 +51,7 @@ type hubTopologyEdgeDTO struct {
 	ViaMachineIDs   []string `json:"viaMachineIds"`
 	ViaMachineNames []string `json:"viaMachineNames"`
 	RTTMs           int      `json:"rttMs"`
+	LastError       string   `json:"lastError"`
 }
 
 type hubTopologyResponseDTO struct {
@@ -57,29 +60,33 @@ type hubTopologyResponseDTO struct {
 }
 
 type hubSignalFrame struct {
-	Type string `json:"type"`
-	From string `json:"from"`
-	To   string `json:"to"`
+	Type    string          `json:"type"`
+	From    string          `json:"from,omitempty"` // Hub 按登录的设备填，发送方写了也不算
+	To      string          `json:"to,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
-func (h *Handler) resolveHubCredentials(ctx context.Context) (bool, string, string) {
-	res := h.hubCredentials(ctx, false)
-	return res.SignedIn, strings.TrimRight(res.HubEndpoint, "/"), strings.TrimSpace(res.BearerToken)
+func (h *Handler) hubSignedIn(ctx context.Context) (signedIn bool, endpoint string, err error) {
+	res, err := h.hubCredentials(ctx, false)
+	if err != nil {
+		return false, "", err
+	}
+	return res.SignedIn, strings.TrimRight(res.HubEndpoint, "/"), nil
 }
 
-func (h *Handler) hubCredentials(ctx context.Context, signal bool) *accountv1.ResolveInternalHubTokenResponse {
+func (h *Handler) hubCredentials(ctx context.Context, signal bool) (*accountv1.ResolveInternalHubTokenResponse, error) {
 	if h.kernelURL == "" || h.internalToken == "" {
-		return &accountv1.ResolveInternalHubTokenResponse{}
+		return &accountv1.ResolveInternalHubTokenResponse{}, nil
 	}
 	capHC := transport.CapabilityHTTPClient(h.internalHTTP, "account", h.internalToken, "builtin.loomnet")
 	accCli := accountv1connect.NewAccountServiceClient(capHC, h.kernelURL, transport.DefaultConnectOptions()...)
 	req := connect.NewRequest(&accountv1.ResolveInternalHubTokenRequest{ForSignaling: signal})
 	req.Header().Set("X-Vantaloom-Internal-Token", h.internalToken)
 	res, err := accCli.ResolveInternalHubToken(ctx, req)
-	if err != nil || res == nil || res.Msg == nil {
-		return &accountv1.ResolveInternalHubTokenResponse{}
+	if err != nil {
+		return nil, err
 	}
-	return res.Msg
+	return res.Msg, nil
 }
 
 func (h *Handler) callHubViaAccountProxy(ctx context.Context, method, hubPath string, payload any) (int, []byte, error) {
@@ -112,6 +119,18 @@ func (h *Handler) callHubViaAccountProxy(ctx context.Context, method, hubPath st
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	return resp.StatusCode, body, nil
+}
+
+// hubHTTPProblem 给 Hub（或者替它转发的账号插件）的失败回应编号。
+func hubHTTPProblem(status int, raw []byte) error {
+	if status == http.StatusUnauthorized {
+		return errSignedOut
+	}
+	var body struct{ Error string }
+	if json.Unmarshal(raw, &body) != nil || body.Error == "" {
+		body.Error = fmt.Sprintf("HTTP %d", status)
+	}
+	return reason.New(reason.HubUnreachable, body.Error)
 }
 
 func (h *Handler) collectLocalOverlayEndpoints(cur persistedLoomState) ([]string, string) {
@@ -165,7 +184,7 @@ func (h *Handler) ensureHubMachineRegistered(ctx context.Context, cur persistedL
 		return "", err
 	}
 	if code != http.StatusCreated && code != http.StatusOK {
-		return "", fmt.Errorf("hub device token HTTP %d", code)
+		return "", hubHTTPProblem(code, raw)
 	}
 	var tokRes struct {
 		DeviceToken string `json:"deviceToken"`
@@ -190,7 +209,7 @@ func (h *Handler) ensureHubMachineRegistered(ctx context.Context, cur persistedL
 		return "", cErr
 	}
 	if cCode != http.StatusCreated && cCode != http.StatusOK {
-		return "", fmt.Errorf("hub connect HTTP %d: %s", cCode, strings.TrimSpace(string(cRaw)))
+		return "", hubHTTPProblem(cCode, cRaw)
 	}
 	var connRes struct {
 		Machine struct {
@@ -227,25 +246,28 @@ func (h *Handler) hubSignalingLoop(ctx context.Context) {
 			return
 		case <-time.After(backoff):
 		}
-		credentials := h.hubCredentials(ctx, true)
+		credentials, err := h.hubCredentials(ctx, true)
+		if err != nil {
+			h.hubState(false, "", reason.Wrap(reason.HubUnreachable, err))
+			backoff = 2 * time.Second
+			continue
+		}
 		hubURL := strings.TrimRight(credentials.HubEndpoint, "/")
-		bearer := strings.TrimSpace(credentials.BearerToken)
 		if lastHub != hubURL || lastPreference != credentials.PreferDirect {
 			failures = 0
 			useAlternate = false
 			lastHub = hubURL
 			lastPreference = credentials.PreferDirect
 		}
-		if !credentials.SignedIn || hubURL == "" || bearer == "" {
-			h.hubMu.Lock()
-			h.hubLoggedIn, h.hubConnected, h.hubEndpoint = false, false, hubURL
-			h.hubMu.Unlock()
+		if !credentials.SignedIn || hubURL == "" || strings.TrimSpace(credentials.BearerToken) == "" {
+			h.hubState(false, hubURL, errSignedOut)
 			backoff = 2 * time.Second
 			continue
 		}
 		cur, _ := h.store.Get()
 		hubID, err := h.ensureHubMachineRegistered(ctx, cur)
-		if err != nil || hubID == "" {
+		if err != nil {
+			h.hubState(true, hubURL, reason.Or(reason.HubUnreachable, err))
 			backoff = 3 * time.Second
 			continue
 		}
@@ -254,32 +276,19 @@ func (h *Handler) hubSignalingLoop(ctx context.Context) {
 		if direct {
 			endpoint = credentials.DirectEndpoint
 		}
-		wsURL, err := buildHubSignalWSURL(endpoint, hubID)
-		if err != nil {
-			backoff = 4 * time.Second
-			continue
-		}
-		cfg, err := websocket.NewConfig(wsURL, endpoint)
-		if err != nil {
-			backoff = 4 * time.Second
-			continue
-		}
-		cfg.Header.Set("Authorization", "Bearer "+bearer)
-		if direct {
-			cfg.TlsConfig = hubroute.TLS(credentials.DirectSpki)
-		}
-		dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		ws, err := cfg.DialContext(dialCtx)
+		dialCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		ws, err := h.dialHubSignal(dialCtx, credentials, endpoint, direct, hubID)
 		cancel()
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			failures++
 			if failures >= 2 && credentials.DirectEndpoint != "" {
 				useAlternate = !useAlternate
 				failures = 0
 			}
-			h.hubMu.Lock()
-			h.hubConnected = false
-			h.hubMu.Unlock()
+			h.hubState(true, hubURL, reason.Or(reason.HubUnreachable, err))
 			backoff = min(max(backoff*2, time.Second), 8*time.Second)
 			continue
 		}
@@ -287,34 +296,44 @@ func (h *Handler) hubSignalingLoop(ctx context.Context) {
 		useAlternate = false
 		backoff = time.Second
 		h.hubMu.Lock()
-		h.hubLoggedIn, h.hubConnected, h.hubEndpoint, h.lastCheckedMs = true, true, hubURL, time.Now().UnixMilli()
+		h.hubWS, h.lastCheckedMs = ws, time.Now().UnixMilli()
 		h.hubMu.Unlock()
+		h.hubState(true, hubURL, nil)
 		h.wakeHubReconcile()
-		h.publishFleetTopic()
 
-		stopWatch := context.AfterFunc(ctx, func() { _ = ws.Close() })
-		for {
-			var raw string
-			if rErr := websocket.Message.Receive(ws, &raw); rErr != nil {
-				break
-			}
-			var sig hubSignalFrame
-			if json.Unmarshal([]byte(raw), &sig) != nil {
-				continue
-			}
-			switch sig.Type {
-			case "directional-access-request", "directional-edge-updated":
-				h.wakeHubReconcile()
-			case "directional-access-revoked":
-				h.applyHubEdgeRevocation(hubID, strings.TrimSpace(sig.From), strings.TrimSpace(sig.To))
-				h.wakeHubReconcile()
-			}
+		err = h.receiveHubSignals(ctx, ws, hubID)
+		h.hubMu.Lock()
+		h.hubWS = nil
+		h.hubMu.Unlock()
+		if ctx.Err() != nil {
+			return
 		}
+		h.hubState(true, hubURL, reason.Wrap(reason.HubUnreachable, err))
+	}
+}
+
+func (h *Handler) receiveHubSignals(ctx context.Context, ws *websocket.Conn, hubID string) error {
+	stopWatch := context.AfterFunc(ctx, func() { _ = ws.Close() })
+	defer func() {
 		stopWatch()
 		_ = ws.Close()
-		h.hubMu.Lock()
-		h.hubConnected = false
-		h.hubMu.Unlock()
+	}()
+	for {
+		var raw string
+		if err := websocket.Message.Receive(ws, &raw); err != nil {
+			return err
+		}
+		var sig hubSignalFrame
+		if json.Unmarshal([]byte(raw), &sig) != nil {
+			continue
+		}
+		switch sig.Type {
+		case "directional-access-request", "directional-edge-updated":
+			h.wakeHubReconcile()
+		case "directional-access-revoked":
+			h.applyHubEdgeRevocation(hubID, strings.TrimSpace(sig.From), strings.TrimSpace(sig.To))
+			h.wakeHubReconcile()
+		}
 	}
 }
 

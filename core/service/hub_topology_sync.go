@@ -15,11 +15,15 @@ import (
 	"connectrpc.com/connect"
 
 	"vantaloom.dev/plugins/loomnet/core/mesh"
+	"vantaloom.dev/plugins/loomnet/reason"
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 )
 
 func (h *Handler) SyncHubFleet(ctx context.Context, _ *connect.Request[loomnetv1.SyncHubFleetRequest]) (*connect.Response[loomnetv1.SyncHubFleetResponse], error) {
-	signedIn, _, _ := h.resolveHubCredentials(ctx)
+	signedIn, _, err := h.hubSignedIn(ctx)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeUnauthenticated, err)
+	}
 	if !signedIn {
 		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("not signed in to Vantaloom Hub"))
 	}
@@ -29,16 +33,24 @@ func (h *Handler) SyncHubFleet(ctx context.Context, _ *connect.Request[loomnetv1
 	return connect.NewResponse(&loomnetv1.SyncHubFleetResponse{Snapshot: h.buildSnapshot()}), nil
 }
 
+func (h *Handler) syncHub(ctx context.Context) {
+	err := h.reconcileHubTopologyOnce(ctx)
+	h.hubMu.Lock()
+	h.hubSyncError = err
+	h.hubMu.Unlock()
+}
+
 func (h *Handler) reconcileHubTopologyOnce(ctx context.Context) error {
 	h.hubReconcileMu.Lock()
 	defer h.hubReconcileMu.Unlock()
 	rCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	signedIn, hubURL, _ := h.resolveHubCredentials(rCtx)
+	signedIn, hubURL, err := h.hubSignedIn(rCtx)
+	if err != nil {
+		return err
+	}
 	if !signedIn || hubURL == "" {
-		h.hubMu.Lock()
-		h.hubLoggedIn, h.hubConnected, h.hubEndpoint = false, false, hubURL
-		h.hubMu.Unlock()
+		h.hubState(false, hubURL, errSignedOut)
 		return nil
 	}
 	cur, _ := h.store.Get()
@@ -108,8 +120,11 @@ func (h *Handler) reconcileHubTopologyOnce(ctx context.Context) error {
 	}
 
 	tCode, tRaw, tErr := h.callHubViaAccountProxy(rCtx, http.MethodGet, "/api/machines/topology", nil)
-	if tErr != nil || tCode != http.StatusOK {
-		return fmt.Errorf("hub topology fetch failed (status=%d err=%v)", tCode, tErr)
+	if tErr != nil {
+		return reason.Wrap(reason.HubUnreachable, tErr)
+	}
+	if tCode != http.StatusOK {
+		return hubHTTPProblem(tCode, tRaw)
 	}
 	var topo hubTopologyResponseDTO
 	if err := json.Unmarshal(tRaw, &topo); err != nil {
@@ -147,6 +162,7 @@ func (h *Handler) reconcileHubTopologyOnce(ctx context.Context) error {
 	h.hubEndpoint = hubURL
 	h.lastCheckedMs = time.Now().UnixMilli()
 	h.hubNodeToMachineID = nextMap
+	h.hubPresence, h.hubGrants, h.hubReported = topologyFacts(topo, byHubID)
 	prevEdges := maps.Clone(h.hubSyncedEdges)
 	currentEdges := make(map[string]string)
 	h.hubMu.Unlock()
@@ -336,7 +352,7 @@ func (h *Handler) reconcileOutboundEdgeFromHub(ctx context.Context, selfHubID st
 					"txBytesPerSec":       int64(oe.GetTraffic().GetTxBytesPerSec()),
 					"rxBytesPerSec":       int64(oe.GetTraffic().GetRxBytesPerSec()),
 					"lastHandshakeUnixMs": oe.GetLastHandshakeUnixMs(),
-					"lastError":           oe.GetLastError(),
+					"lastError":           sharedReason(oe.GetLastError()),
 				})
 				break
 			}
@@ -446,7 +462,7 @@ func (h *Handler) pushInboundDecisionToHub(parentCtx context.Context, fromNodeID
 	defer cancel()
 	selfHub, fromHub, ok := h.resolveHubIDForPeerWithSPKI(fromNodeID, fromSPKI)
 	if !ok {
-		if signedIn, _, _ := h.resolveHubCredentials(ctx); signedIn {
+		if signedIn, _, _ := h.hubSignedIn(ctx); signedIn {
 			_ = h.reconcileHubTopologyOnce(ctx)
 			selfHub, fromHub, ok = h.resolveHubIDForPeerWithSPKI(fromNodeID, fromSPKI)
 		}

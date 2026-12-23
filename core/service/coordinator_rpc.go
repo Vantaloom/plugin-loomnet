@@ -47,7 +47,7 @@ func peerTrustToProto(p mesh.PeerTrust) *loomnetv1.TrustedPeerRecord {
 		Endpoints:       slices.Clone(p.Endpoints),
 		Isolated:        p.Isolated,
 		AllowedScopes:   slices.Clone(p.AllowedScopes),
-		AllowOutbound:   p.OutboundAllowed(),
+		AllowOutbound:   p.OutboundAllowed() && p.OutboundAuthState != "pending" && p.OutboundAuthState != "denied",
 		AllowInbound:    p.InboundAllowed(),
 		AllowTransit:    p.TransitAllowed(),
 	}
