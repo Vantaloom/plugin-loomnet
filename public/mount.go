@@ -51,11 +51,12 @@ type handler struct {
 	dir                directory
 	trusted            map[string]*v1.TrustedPeerRecord
 	listener           net.Listener
-	issue              error // 和 Hub 同步的问题
-	entryIssue         error // 本机入口的问题
-	keepOpen           bool  // 入口要一直保持开放
-	entryOK            bool  // Hub 从外面连通过
-	approved           int   // Hub 上批准过的连线涉及几台设备
+	issue              error             // 和 Hub 同步的问题
+	entryIssue         error             // 本机入口的问题
+	refused            *api.PublicConfig // 没开成的入口的设置
+	keepOpen           bool              // 入口要一直保持开放
+	entryOK            bool              // Hub 从外面连通过
+	approved           int               // Hub 上批准过的连线涉及几台设备
 	tested, mapped     time.Time
 	testWait           time.Duration
 	mapNote            string
@@ -135,7 +136,7 @@ func (h *handler) reset() {
 	h.dir = directory{}
 	h.handshakes = map[string]int64{}
 	h.approved = 0
-	h.keepOpen, h.entryOK, h.entryIssue = false, false, nil
+	h.keepOpen, h.entryOK, h.entryIssue, h.refused = false, false, nil, nil
 	h.offline = true
 }
 
@@ -186,13 +187,17 @@ type hubProblem struct {
 
 func (p hubProblem) reason(status int) error {
 	if code := reason.Code(p.Code); reason.Text(code) != "" {
-		return reason.New(code, p.Error)
+		why := reason.New(code, p.Error)
+		if code == reason.PublicPortClosed || code == reason.EntryBlocked {
+			why.With("side", "other") // 说的是本机的入口
+		}
+		return why
 	}
 	switch {
 	case status == http.StatusUnauthorized:
 		return reason.New(reason.SignedOut, "")
 	case p.Error == "公网 TCP 回连或设备 TLS 身份校验失败", p.Error == "公网入口挑战校验失败", strings.HasPrefix(p.Error, "Hub 未直接观察到"):
-		return reason.New(reason.PublicPortClosed, p.Error)
+		return reason.New(reason.PublicPortClosed, p.Error).With("side", "other")
 	case p.Error == "":
 		p.Error = "HTTP " + strconv.Itoa(status)
 	}

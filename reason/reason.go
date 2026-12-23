@@ -61,7 +61,7 @@ var texts = map[Code]string{
 // 参数 side=other：问题出在对方那一边，由对方报过来。
 var otherSide = map[Code]string{
 	UDPBlocked:       "对方的网络挡住了直接打洞",
-	PublicPortClosed: "对方连不到这台电脑的入口",
+	PublicPortClosed: "外面的电脑连不到这台电脑的入口",
 	EntryBlocked:     "对方连到了入口，但加密连接被中断",
 	ProxyUnavailable: "对方设置的代理连不上",
 	ProxyAuth:        "对方代理的账号或密码不对",

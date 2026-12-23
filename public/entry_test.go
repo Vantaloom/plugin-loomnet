@@ -181,7 +181,7 @@ func TestAClosedPortIsNamedAndTriedAgain(t *testing.T) {
 	hub := &fakeHub{approved: 1}
 	h := entryUnderTest(t, hub)
 	res := control(t, h, "open", freePort(t))
-	if codeOf(res.Issue) != reason.PublicPortClosed || !strings.Contains(res.Issue, "路由器") {
+	if codeOf(res.Issue) != reason.PublicPortClosed || !strings.Contains(res.Issue, "外面的电脑连不到这台电脑的入口：路由器") {
 		t.Fatalf("%q", res.Issue)
 	}
 	before := len(hub.actions)
@@ -207,6 +207,15 @@ func TestATakenPortNamesItsOwnerAndASpare(t *testing.T) {
 	e := reason.Parse(res.Issue)
 	if e == nil || e.Code != reason.PortInUse || e.Params.Get("owner") == "" || e.Params.Get("suggest") == "" || res.Listening {
 		t.Fatalf("%q", res.Issue)
+	}
+	h.tick()
+	if again := control(t, h, "status", 0).Issue; again != res.Issue {
+		t.Fatalf("the reason did not stay: %q", again)
+	}
+	taken.Close()
+	h.tick()
+	if gone := control(t, h, "status", 0); gone.Issue != "" || gone.Listening {
+		t.Fatalf("the port is free again: %q", gone.Issue)
 	}
 	spare, _ := strconv.Atoi(e.Params.Get("suggest"))
 	if res = control(t, h, "open", uint32(spare)); !res.Published || res.Config.Port != uint32(spare) {

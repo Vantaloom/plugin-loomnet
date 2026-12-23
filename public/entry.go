@@ -106,17 +106,45 @@ func (h *handler) openEntry(ctx context.Context, wanted *api.PublicConfig) error
 	if !manual {
 		c.PublicPort = c.Port
 	}
-	if !h.available(c) {
-		a, err := h.internetAdapter()
-		if err != nil {
-			return err
-		}
-		c.Adapter, c.Bind = a.Name, a.Address
+	err := h.pickAdapter(c)
+	if err == nil {
+		err = h.listenWith(c, true)
 	}
-	if err := h.listenWith(c, true); err != nil {
+	if err != nil {
+		h.mu.Lock()
+		h.refused = c
+		h.mu.Unlock()
 		return err
 	}
 	return h.forward(ctx)
+}
+
+func (h *handler) pickAdapter(c *api.PublicConfig) error {
+	if h.available(c) {
+		return nil
+	}
+	a, err := h.internetAdapter()
+	if err != nil {
+		return err
+	}
+	c.Adapter, c.Bind = a.Name, a.Address
+	return nil
+}
+
+// stillRefused 说上次没开成的入口现在还是不是开不了。端口空出来、网卡连上了，原因就不再留着。
+func (h *handler) stillRefused() error {
+	if h.refused == nil {
+		return nil
+	}
+	err := h.pickAdapter(h.refused)
+	if err == nil {
+		var ln net.Listener
+		if ln, err = listen(h.refused); err == nil {
+			ln.Close()
+			h.refused = nil
+		}
+	}
+	return err
 }
 
 // forward 请路由器把外面的端口转到本机，外面的端口以路由器给的为准。路由器不肯转发不算错：
@@ -193,7 +221,7 @@ func (h *handler) listenWith(c *api.PublicConfig, open bool) error {
 		go h.accept(ln)
 	}
 	h.cfg, h.keepOpen = c, open
-	h.entryIssue, h.entryOK, h.testWait = nil, false, 0
+	h.entryIssue, h.refused, h.entryOK, h.testWait = nil, nil, false, 0
 	h.withdraw()
 	return nil
 }
@@ -210,7 +238,7 @@ func (h *handler) verify(ctx context.Context) error {
 		defer h.mu.Unlock()
 		h.entryOK = false
 		if reason.Of(err) == reason.PublicPortClosed && h.mapNote != "" {
-			err = reason.New(reason.PublicPortClosed, h.mapNote)
+			err = reason.New(reason.PublicPortClosed, h.mapNote).With("side", "other")
 		}
 		return err
 	}
@@ -243,7 +271,7 @@ func (h *handler) keepEntry(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.cfg.Listen {
-		return nil
+		return h.stillRefused()
 	}
 	if !h.available(h.cfg) {
 		moved := h.adapterAddress(h.cfg)

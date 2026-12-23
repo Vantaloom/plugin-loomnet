@@ -49,7 +49,7 @@ The parameter `side` says where the problem is, `this` computer or the `other` o
 | Code | Shown as |
 | --- | --- |
 | `udp-blocked?side=other` | 对方的网络挡住了直接打洞 |
-| `public-port-closed?side=other` | 对方连不到这台电脑的入口 |
+| `public-port-closed?side=other` | 外面的电脑连不到这台电脑的入口 |
 | `entry-blocked?side=other` | 对方连到了入口，但加密连接被中断 |
 | `proxy-unavailable?side=other` | 对方设置的代理连不上 |
 | `proxy-auth?side=other` | 对方代理的账号或密码不对 |
