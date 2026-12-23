@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vantaloom.dev/plugins/loomnet/egress/egresstest"
+	"vantaloom.dev/plugins/loomnet/hubtest"
 	"vantaloom.dev/plugins/loomnet/reason"
 )
 
@@ -34,10 +35,10 @@ func TestHubSignalGoesThroughTheProxy(t *testing.T) {
 	// 宿主机的代理变量不能串进来：它指向一个没人听的端口。
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
-	hub := startFakeHub(t)
+	hub := hubtest.Start(t)
 	const name = "hub.vtl.test:80"
-	proxy := egresstest.Start(t, map[string]string{name: hostOf(hub.URL)})
-	kernel, account := hub.kernel(t, "http://hub.vtl.test", nil)
+	proxy := egresstest.Start(t, map[string]string{name: hub.Host()})
+	kernel, account := hub.Kernel(t, "http://hub.vtl.test", nil)
 	h, err := NewHandler(t.Context(), t.TempDir(), Options{KernelURL: kernel, InternalToken: "tok", Proxy: proxy.Via()})
 	if err != nil {
 		t.Fatal(err)
@@ -52,33 +53,33 @@ func TestHubSignalGoesThroughTheProxy(t *testing.T) {
 	}
 
 	proxy.Set(http.StatusForbidden, "")
-	hub.drop("")
+	hub.Drop("")
 	eventually(t, "代理拒绝时的原因不对", is(false, reason.ProxyRefused))
 	proxy.Set(http.StatusProxyAuthRequired, "")
 	eventually(t, "代理要登录时的原因不对", is(false, reason.ProxyAuth))
 	proxy.Set(0, "")
 	eventually(t, "代理恢复后没有重连", is(true, ""))
 
-	hub.mu.Lock()
-	hub.expired = true
-	hub.mu.Unlock()
-	hub.drop("")
+	hub.Lock()
+	hub.Expired = true
+	hub.Unlock()
+	hub.Drop("")
 	h.wakeHubReconcile()
 	eventually(t, "登录过期时的原因不对", is(false, reason.SignedOut))
-	hub.mu.Lock()
-	hub.expired = false
-	hub.mu.Unlock()
+	hub.Lock()
+	hub.Expired = false
+	hub.Unlock()
 	eventually(t, "重新登录后没有重连", is(true, ""))
 
-	account.signOut(true)
-	hub.drop("")
+	account.SetSignedOut(true)
+	hub.Drop("")
 	eventually(t, "退出登录时的原因不对", is(false, reason.SignedOut))
 }
 
 func TestHubSignalWithoutProxyIsDirect(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
-	hub := startFakeHub(t)
-	kernel, _ := hub.kernel(t, hub.URL, nil)
+	hub := hubtest.Start(t)
+	kernel, _ := hub.Kernel(t, hub.URL, nil)
 	h, err := NewHandler(t.Context(), t.TempDir(), Options{KernelURL: kernel, InternalToken: "tok", Proxy: func(*http.Request) (*url.URL, error) { return nil, nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +87,7 @@ func TestHubSignalWithoutProxyIsDirect(t *testing.T) {
 	defer h.Close()
 	eventually(t, "没有代理时应该直连", func() bool { c, _ := h.hubReason(); return c })
 	hub.Close()
-	hub.drop("")
+	hub.Drop("")
 	eventually(t, "Hub 停了要说连不上 Hub", func() bool { _, r := h.hubReason(); return r == reason.HubUnreachable })
 }
 

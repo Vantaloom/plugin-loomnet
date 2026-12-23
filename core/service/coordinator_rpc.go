@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect"
 
 	"vantaloom.dev/plugins/loomnet/core/mesh"
+	"vantaloom.dev/plugins/loomnet/reason"
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1/loomnetv1connect"
 	"vantaloom.dev/sdk/go/loomwire"
@@ -47,7 +48,7 @@ func peerTrustToProto(p mesh.PeerTrust) *loomnetv1.TrustedPeerRecord {
 		Endpoints:       slices.Clone(p.Endpoints),
 		Isolated:        p.Isolated,
 		AllowedScopes:   slices.Clone(p.AllowedScopes),
-		AllowOutbound:   p.OutboundAllowed() && p.OutboundAuthState != "pending" && p.OutboundAuthState != "denied",
+		AllowOutbound:   outboundGranted(p),
 		AllowInbound:    p.InboundAllowed(),
 		AllowTransit:    p.TransitAllowed(),
 	}
@@ -257,11 +258,36 @@ func (h *Handler) RelayP2PSignalingOverMesh(
 	if h.kernelURL == "" {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("kernel URL unset"))
 	}
+	refuse := func(err error) (*connect.Response[loomnetv1.RelayP2PSignalingOverMeshResponse], error) {
+		return connect.NewResponse(&loomnetv1.RelayP2PSignalingOverMeshResponse{ErrorMessage: err.Error()}), nil
+	}
+	i := slices.IndexFunc(cur.Peers, func(p mesh.PeerTrust) bool { return p.ID == targetID })
+	switch {
+	case i < 0 || cur.Peers[i].Isolated:
+		return refuse(reason.New(reason.AuthDenied, ""))
+	case !outboundGranted(cur.Peers[i]):
+		return refuse(reason.New(reason.AuthPending, ""))
+	case !h.peerOnline(targetID):
+		answer, err := h.exchangeOverHub(ctx, cur.Peers[i], req.Msg)
+		if err != nil {
+			return refuse(err)
+		}
+		return connect.NewResponse(&loomnetv1.RelayP2PSignalingOverMeshResponse{
+			Accepted: true, AnswerCapsule: answer, ResponderUnixMs: time.Now().UnixMilli(),
+		}), nil
+	}
+	// 已经有别的线路（中转或多跳）能到，就从那条线路交换，不麻烦 Hub。
 	kHC := transport.CapabilityHTTPClient(h.internalHTTP, "", h.internalToken, "builtin.loomnet")
 	remoteCoord := loomnetv1connect.NewLoomNetCoordinatorServiceClient(kHC, h.kernelURL, transport.DefaultConnectOptions()...)
 	outReq := connect.NewRequest(req.Msg)
 	outReq.Header().Set(node.HeaderTargetNode, targetID)
 	return remoteCoord.RelayP2PSignalingOverMesh(node.WithTargetNode(ctx, targetID), outReq)
+}
+
+func (h *Handler) peerOnline(id string) bool {
+	return slices.ContainsFunc(h.buildSnapshot().GetMachines(), func(m *loomnetv1.LoomMachineNode) bool {
+		return m.GetId() == id && !m.GetIsSelf() && m.GetOnline()
+	})
 }
 
 func (h *Handler) SetPeerRoutePreference(

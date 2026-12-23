@@ -86,6 +86,8 @@ type Engine struct {
 	trustedByID    map[string]TrustedPeer
 	trustedBySPKI  map[string]string
 	lastNatProfile *loomnetp2pv1.NatProfile
+	blockedProbes  int // 连续几次探测没有任何回应
+	passes         func(to *net.UDPAddr) bool
 
 	listenerMu sync.Mutex
 	demux      *DemuxPacketConn
@@ -173,6 +175,9 @@ func (e *Engine) quicConfig() *quic.Config {
 	}
 }
 
+// PassUDP 模拟挡住 UDP 的网络，只给测试用：返回 false 的目的地收不到包。要在 ConfigureIdentity 之前设。
+func (e *Engine) PassUDP(passes func(to *net.UDPAddr) bool) { e.passes = passes }
+
 func (e *Engine) SetInitialPacketSize(sz uint32) {
 	if sz < 1200 {
 		sz = 1200
@@ -227,6 +232,7 @@ func (e *Engine) Rebind(port uint32) error {
 		}
 	}
 	demux := WrapDemuxPacketConn(udpConn)
+	demux.passes = e.passes
 	tr := &quic.Transport{Conn: demux}
 	ln, err := tr.Listen(id.ServerTLSConfig(loomwire.AlpnLoomNet), e.quicConfig())
 	if err != nil {
@@ -273,8 +279,13 @@ func (e *Engine) ProbeNAT(ctx context.Context, stunServers []string, enableIPv6 
 	demux, _, port := e.PrimaryDemux()
 	prof := ProbeAndClassifyNAT(ctx, demux, port, stunServers, enableIPv6)
 	e.mu.Lock()
-	// Preserve a valid prior NAT classification if a background keepalive probe suffers transient packet loss.
-	if prof.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_UDP_BLOCKED || e.lastNatProfile == nil {
+	// 偶尔一次全部没有回应多半是丢包，保留上一次的结论。连着两次就是真的不通了。
+	if prof.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_UDP_BLOCKED {
+		e.blockedProbes = 0
+	} else {
+		e.blockedProbes++
+	}
+	if e.blockedProbes != 1 || e.lastNatProfile == nil {
 		e.lastNatProfile = prof
 	}
 	e.mu.Unlock()
@@ -402,6 +413,13 @@ func (e *Engine) TrustedPeerByID(id string) (TrustedPeer, bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	p, ok := e.trustedByID[id]
+	return p, ok
+}
+
+func (e *Engine) TrustedPeerBySPKI(spki string) (TrustedPeer, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	p, ok := e.trustedByID[e.trustedBySPKI[strings.ToLower(strings.TrimSpace(spki))]]
 	return p, ok
 }
 

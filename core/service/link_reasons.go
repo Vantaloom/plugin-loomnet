@@ -22,9 +22,9 @@ func (h *Handler) outboundProblem(p mesh.PeerTrust) string {
 		return problem
 	}
 	h.hubMu.RLock()
-	online, known := h.hubPresence[strings.ToLower(p.SPKIFingerprint)]
+	presence, known := h.hubPresence[strings.ToLower(p.SPKIFingerprint)]
 	h.hubMu.RUnlock()
-	if known && !online {
+	if known && !presence.connected && !presence.via {
 		return reason.New(reason.TargetOffline, "").Error()
 	}
 
@@ -70,7 +70,7 @@ func (h *Handler) inboundProblem(p mesh.PeerTrust, self string) string {
 	h.hubMu.RLock()
 	defer h.hubMu.RUnlock()
 	fp := strings.ToLower(p.SPKIFingerprint)
-	if online, known := h.hubPresence[fp]; known && !online {
+	if presence, known := h.hubPresence[fp]; known && !presence.connected && !presence.via {
 		return reason.New(reason.SourceOffline, "").Error()
 	}
 	if why := reason.Parse(h.hubReported[hubGrant{h.hubNodeToMachineID[fp], self}.key()]); why != nil {

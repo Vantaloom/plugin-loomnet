@@ -1,0 +1,285 @@
+package service
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"connectrpc.com/connect"
+
+	"vantaloom.dev/plugins/loomnet/p2p/p2p"
+	"vantaloom.dev/plugins/loomnet/reason"
+	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
+	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1/loomnetv1connect"
+	loomnetp2pv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet_p2p/v1"
+	"vantaloom.dev/sdk/go/transport"
+)
+
+const (
+	punchWindow   = 15 * time.Second // 两边同时打洞的时间
+	punchAttempt  = 32 * time.Second // 加上探测网络和交换地址
+	punchRetry    = 12 * time.Second // 没打成洞（对方不在线等）时多久再试
+	punchRetryMax = 10 * time.Minute // 打过却不通时，间隔最多拉到这么长
+)
+
+// punchState 是和一台批准过的设备自动直连的进度。
+type punchState struct {
+	busy     bool
+	failures int // 连续几次打过却不通
+	next     time.Time
+	network  string // 上次打洞时本机的网络，换了网络就马上重试
+	problem  error  // 最近一次没连上的原因，带编号
+}
+
+// connectApprovedPeers 给每条批准过、还没有直达线路的连线打洞。
+func (h *Handler) connectApprovedPeers(ctx context.Context) {
+	if h.kernelURL == "" || !h.hasIdentity() {
+		return
+	}
+	loomCli := loomnetv1connect.NewLoomNetServiceClient(h.loomnetHTTPClient(), h.kernelURL, transport.DefaultConnectOptions()...)
+	fCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	res, err := loomCli.GetFleetSnapshot(fCtx, connect.NewRequest(&loomnetv1.GetFleetSnapshotRequest{}))
+	cancel()
+	if err != nil {
+		return // 核心插件还没有起来，下一轮再看
+	}
+	network := h.engine.CachedNAT().GetMappedIpv4()
+	wanted := map[string]bool{}
+	for _, edge := range res.Msg.GetSnapshot().GetOutboundEdges() {
+		id := edge.GetToNodeId()
+		if edge.GetAuthState() != loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_GRANTED {
+			continue
+		}
+		direct := edge.GetConnected() && len(edge.GetViaHopNodeIds()) == 0 && edge.GetTransport() != loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_MESH
+		if conn, _ := h.engine.ActiveConn(id); direct || conn != nil {
+			continue
+		}
+		wanted[id] = true
+		h.mu.Lock()
+		state := h.punches[id]
+		if state == nil {
+			state = &punchState{}
+			h.punches[id] = state
+		}
+		due := !state.busy && (time.Now().After(state.next) || state.network != network)
+		if due {
+			state.busy = true
+		}
+		h.mu.Unlock()
+		if due {
+			go func() {
+				_, _ = h.connectPeer(h.rootCtx, id) // 结果记在 punchState 里
+			}()
+		}
+	}
+	h.mu.Lock()
+	for id, state := range h.punches {
+		if !wanted[id] && !state.busy {
+			delete(h.punches, id)
+		}
+	}
+	h.mu.Unlock()
+}
+
+// connectPeer 打一次洞并记下结果。
+func (h *Handler) connectPeer(ctx context.Context, id string) (*p2p.PunchResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, punchAttempt)
+	defer cancel()
+	res, punched, err := h.punchPeer(ctx, id)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err == nil {
+		delete(h.punches, id)
+		return res, nil
+	}
+	state := h.punches[id]
+	if state == nil {
+		state = &punchState{}
+		h.punches[id] = state
+	}
+	state.busy, state.problem, state.network = false, err, h.engine.CachedNAT().GetMappedIpv4()
+	wait := punchRetry
+	if punched {
+		state.failures++
+		wait = min(30*time.Second<<min(state.failures-1, 5), punchRetryMax)
+	} else {
+		state.failures = 0
+	}
+	state.next = time.Now().Add(wait)
+	return nil, err
+}
+
+func (h *Handler) punchPeer(ctx context.Context, id string) (res *p2p.PunchResult, punched bool, err error) {
+	select {
+	case h.punchSlots <- struct{}{}:
+		defer func() { <-h.punchSlots }()
+	case <-ctx.Done():
+		return nil, false, reason.New(reason.DirectFailed, "前面还有别的设备在连")
+	}
+	cli := h.coordinatorClient()
+	if cli == nil || !h.syncIdentityFromCoordinator(ctx) {
+		return nil, false, reason.New(reason.DirectFailed, "多机互联插件没有运行")
+	}
+	peer, ok := h.engine.TrustedPeerByID(id)
+	if !ok || !peer.OutboundAllowed() {
+		return nil, false, reason.New(reason.AuthPending, "")
+	}
+	prof := h.ensureFreshNAT(ctx)
+	now := time.Now().UnixMilli()
+	h.mu.RLock()
+	identity, nodeID, name, role := h.identity, h.nodeID, h.selfName, h.selfRole
+	h.mu.RUnlock()
+	capsule, offer, err := p2p.MintSignedCapsule(identity, "offer", "", "", peer.SPKI, nodeID, name, role, prof, h.engine.ListenPort(), now, now+2*60*1000)
+	if err != nil {
+		return nil, false, reason.Wrap(reason.DirectFailed, err)
+	}
+	reply, err := cli.RelayP2PSignalingOverMesh(ctx, connect.NewRequest(&loomnetv1.RelayP2PSignalingOverMeshRequest{
+		TargetNodeId: id, SenderNodeId: nodeID, SenderSpki: identity.SPKIFingerprint, Kind: "offer", Capsule: capsule, SenderUnixMs: now,
+		Ed25519Signature: ed25519.Sign(identity.PrivateKey, meshEnvelopeSigningBytes(id, nodeID, identity.SPKIFingerprint, "offer", capsule, now)),
+	}))
+	if err != nil {
+		return nil, false, reason.Wrap(reason.DirectFailed, err)
+	}
+	if !reply.Msg.GetAccepted() {
+		return nil, false, reason.FromText(reason.DirectFailed, reply.Msg.GetErrorMessage())
+	}
+	answer, err := p2p.ParseAndVerifyCapsule(reply.Msg.GetAnswerCapsule(), "answer", time.Now().UnixMilli())
+	if err != nil {
+		return nil, false, reason.Wrap(reason.DirectFailed, err)
+	}
+	if !strings.EqualFold(answer.Card.SPKI, peer.SPKI) {
+		return nil, false, reason.New(reason.KeyMismatch, "")
+	}
+	if answer.SessionID != offer.SessionID || !strings.EqualFold(answer.TargetSPKI, identity.SPKIFingerprint) {
+		return nil, false, reason.New(reason.DirectFailed, "对方的回答和这次邀请对不上")
+	}
+	pCtx, cancel := context.WithTimeout(ctx, punchWindow)
+	defer cancel()
+	res, err = h.engine.ExecuteHolePunch(pCtx, h.punchOptions(offer, *answer))
+	if err != nil {
+		return nil, true, punchProblem(prof.GetBehavior(), answer.NatBehavior, err)
+	}
+	return res, true, nil
+}
+
+func (h *Handler) punchOptions(offer, remote p2p.SignedCapsule) p2p.PunchOptions {
+	cur, _ := h.store.Get()
+	return p2p.PunchOptions{
+		SessionID: offer.SessionID, HMACSecret: p2p.DerivePunchHMACKey(offer.SessionID, offer.Card.SPKI, offer.PunchNonceHex),
+		RemoteCapsule: remote, EnableIPv6: cur.EnableIPv6, EnableBirthday: cur.EnableBirthdayParadox, BirthdaySocketBudget: cur.BirthdaySocketBudget,
+	}
+}
+
+// punchProblem 按两边的网络说明为什么没打通。side 是哪一边的网络挡住了。
+func punchProblem(self, other loomnetp2pv1.NatBehaviorClass, err error) error {
+	const blocked = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_UDP_BLOCKED
+	unpredictable := func(b loomnetp2pv1.NatBehaviorClass) bool {
+		return b == loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_HARD_SYMMETRIC || b == loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_EASY_SYMMETRIC_LINEAR
+	}
+	switch {
+	case self == blocked:
+		return reason.Wrap(reason.UDPBlocked, err).With("side", "this")
+	case other == blocked:
+		return reason.Wrap(reason.UDPBlocked, err).With("side", "other")
+	case unpredictable(self) && unpredictable(other):
+		return reason.Wrap(reason.SymmetricNAT, err)
+	}
+	return reason.Or(reason.DirectFailed, err)
+}
+
+func (h *Handler) PunchTrustedPeer(ctx context.Context, req *connect.Request[loomnetp2pv1.PunchTrustedPeerRequest]) (*connect.Response[loomnetp2pv1.PunchTrustedPeerResponse], error) {
+	id := strings.TrimSpace(req.Msg.GetPeerNodeId())
+	if id == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("peer_node_id is required"))
+	}
+	res, err := h.connectPeer(ctx, id)
+	if err != nil {
+		return connect.NewResponse(&loomnetp2pv1.PunchTrustedPeerResponse{ErrorMessage: err.Error(), Snapshot: h.buildP2PSnapshot()}), nil
+	}
+	return connect.NewResponse(&loomnetp2pv1.PunchTrustedPeerResponse{
+		Connected: true, StrategyUsed: res.StrategyUsed, RemoteAddr: res.RemoteAddr, RttMs: res.RTTMs, Snapshot: h.buildP2PSnapshot(),
+	}), nil
+}
+
+func meshEnvelopeSigningBytes(targetID, senderID, senderSPKI, kind, capsule string, tsMs int64) []byte {
+	return []byte(fmt.Sprintf("vtl-p2p-mesh-sig-v3|%s|%s|%s|%s|%s|%d",
+		targetID, senderID, strings.ToLower(senderSPKI), kind, capsule, tsMs,
+	))
+}
+
+// DeliverMeshP2PSignaling 收下另一台电脑的打洞邀请，马上开始打洞并给出自己的地址。核心插件已经核对过发件人，
+// 这里再核对一次密钥和签名，并且只接受批准过的设备。
+func (h *Handler) DeliverMeshP2PSignaling(ctx context.Context, req *connect.Request[loomnetv1.DeliverMeshP2PSignalingRequest]) (*connect.Response[loomnetv1.DeliverMeshP2PSignalingResponse], error) {
+	if h.kernelURL != "" && strings.TrimSpace(req.Header().Get(transport.CallerPluginHeader)) != "builtin.loomnet" {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("DeliverMeshP2PSignaling restricted to builtin.loomnet"))
+	}
+	reply := &loomnetv1.RelayP2PSignalingOverMeshResponse{}
+	if answer, err := h.acceptOffer(ctx, req.Msg.GetEnvelope()); err != nil {
+		reply.ErrorMessage = err.Error()
+	} else {
+		reply.Accepted, reply.AnswerCapsule, reply.ResponderUnixMs = true, answer, time.Now().UnixMilli()
+	}
+	return connect.NewResponse(&loomnetv1.DeliverMeshP2PSignalingResponse{Reply: reply}), nil
+}
+
+func (h *Handler) acceptOffer(ctx context.Context, env *loomnetv1.RelayP2PSignalingOverMeshRequest) (string, error) {
+	bad := func(detail string) (string, error) { return "", reason.New(reason.DirectFailed, detail) }
+	if cur, _ := h.store.Get(); !cur.Enabled {
+		return bad("对方停用了打洞")
+	}
+	if env.GetKind() != "offer" || strings.TrimSpace(env.GetSenderNodeId()) == "" {
+		return bad("打洞邀请不完整")
+	}
+	if !h.syncIdentityFromCoordinator(ctx) {
+		return bad("对方的多机互联插件没有运行")
+	}
+	now := time.Now().UnixMilli()
+	offer, err := p2p.ParseAndVerifyCapsule(env.GetCapsule(), "offer", now)
+	if err != nil {
+		return "", reason.Wrap(reason.DirectFailed, err)
+	}
+	h.mu.RLock()
+	identity, nodeID, name, role := h.identity, h.nodeID, h.selfName, h.selfRole
+	h.mu.RUnlock()
+	if offer.Card.NodeID != strings.TrimSpace(env.GetSenderNodeId()) || !strings.EqualFold(offer.Card.SPKI, strings.TrimSpace(env.GetSenderSpki())) {
+		return "", reason.New(reason.KeyMismatch, "")
+	}
+	pubKey, _ := hex.DecodeString(offer.Card.PubKeyHex)
+	if len(pubKey) != ed25519.PublicKeySize || !ed25519.Verify(pubKey,
+		meshEnvelopeSigningBytes(env.GetTargetNodeId(), env.GetSenderNodeId(), env.GetSenderSpki(), env.GetKind(), env.GetCapsule(), env.GetSenderUnixMs()),
+		env.GetEd25519Signature()) {
+		return "", reason.New(reason.KeyMismatch, "签名不对")
+	}
+	if offer.TargetSPKI != "" && !strings.EqualFold(offer.TargetSPKI, identity.SPKIFingerprint) {
+		return bad("这份邀请是给别的设备的")
+	}
+	peer, ok := h.engine.TrustedPeerBySPKI(offer.Card.SPKI)
+	switch {
+	case !ok || !peer.InboundAllowed() && !peer.OutboundAllowed() && !peer.Isolated:
+		return "", reason.New(reason.AuthPending, "")
+	case peer.Isolated:
+		return "", reason.New(reason.AuthDenied, "")
+	}
+	// 对方有连接时不会来邀请，所以本机这条是它那边已经断掉、这边还没发觉的。刚建好的除外：两边可能同时在邀请。
+	if _, session := h.engine.ActiveConn(peer.ID); session != nil && time.Now().UnixMilli()-session.EstablishedAtUnixMs > punchWindow.Milliseconds() {
+		h.engine.DisconnectPeer(peer.ID)
+	}
+
+	answer, _, err := p2p.MintSignedCapsule(
+		identity, "answer", offer.SessionID, offer.PunchNonceHex, offer.Card.SPKI,
+		nodeID, name, role, h.ensureFreshNAT(ctx), h.engine.ListenPort(), now, offer.ExpiresUnixMs,
+	)
+	if err != nil {
+		return "", reason.Wrap(reason.DirectFailed, err)
+	}
+	go func() {
+		pCtx, cancel := context.WithTimeout(h.rootCtx, punchWindow)
+		defer cancel()
+		_, _ = h.engine.ExecuteHolePunch(pCtx, h.punchOptions(*offer, *offer)) // 成败由发起的一端记录
+	}()
+	return answer, nil
+}

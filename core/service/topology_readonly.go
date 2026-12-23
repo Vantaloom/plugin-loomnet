@@ -139,9 +139,12 @@ type Handler struct {
 	hubSyncError       error  // 同步设备和连线的问题
 	hubWS              *websocket.Conn
 	proxy              egress.Proxy
-	hubPresence        map[string]bool   // 密钥指纹 → 在不在 Hub 上（包括经别的电脑转达的）
-	hubGrants          []hubGrant        // 账号里批准过的连线
-	hubReported        map[string]string // 连线 → 发起的一端报给 Hub 的原因
+	punchMu            sync.Mutex
+	punchWaiters       map[string]punchWaiter // 发出去还没回答的打洞邀请
+	punchOffers        chan struct{}
+	hubPresence        map[string]hubPresence // 按密钥指纹
+	hubGrants          []hubGrant             // 账号里批准过的连线
+	hubReported        map[string]string      // 连线 → 发起的一端报给 Hub 的原因
 	lastCheckedMs      int64
 	hubNodeToMachineID map[string]string
 	hubSyncedEdges     map[string]string
@@ -225,7 +228,7 @@ func NewHandler(parentCtx context.Context, dataRoot string, opts Options) (*Hand
 		rootCtx: ctx, rootCancel: cancel, store: st, vault: vlt, identity: id, routeBook: rb,
 		kernelURL: strings.TrimRight(opts.KernelURL, "/"), internalToken: internalTok,
 		hubHTTP: opts.HubHTTPClient, internalHTTP: transport.NewH2CLoopbackClient(),
-		proxy: egress.Default(opts.Env), probeCache: make(map[string]cachedPeerProbe),
+		proxy: egress.Default(opts.Env), punchWaiters: map[string]punchWaiter{}, punchOffers: make(chan struct{}, punchOffersMax), probeCache: make(map[string]cachedPeerProbe),
 		hubNodeToMachineID: make(map[string]string),
 		hubSyncedEdges:     make(map[string]string),
 		hubSignalWakeCh:    make(chan struct{}, 1),

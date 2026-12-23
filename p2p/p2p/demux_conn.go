@@ -40,7 +40,8 @@ type punchHandler struct {
 // `ReadMsgUDP` (`quic.OOBCapablePacketConn`), causing `quic-go` on Linux/macOS to invoke `ReadMsgUDP`
 // directly on the OS socket and bypass `DemuxPacketConn.ReadFrom` (swallowing STUN & punch packets).
 type DemuxPacketConn struct {
-	raw *net.UDPConn
+	raw    *net.UDPConn
+	passes func(to *net.UDPAddr) bool // 见 Engine.PassUDP
 
 	stunMu      sync.Mutex
 	stunWaiters map[[12]byte]chan stunReply
@@ -79,9 +80,16 @@ func (d *DemuxPacketConn) SetWriteBuffer(bytes int) error     { return d.raw.Set
 
 func (d *DemuxPacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	if u, ok := addr.(*net.UDPAddr); ok {
-		return d.raw.WriteToUDP(p, u)
+		return d.send(p, u)
 	}
 	return d.raw.WriteTo(p, addr)
+}
+
+func (d *DemuxPacketConn) send(p []byte, to *net.UDPAddr) (int, error) {
+	if d.passes != nil && !d.passes(to) {
+		return len(p), nil // 和真的被网络丢掉一样，发送方看不出来
+	}
+	return d.raw.WriteToUDP(p, to)
 }
 
 func deriveSessionTag(sessionID string) [16]byte {
@@ -133,7 +141,7 @@ func (d *DemuxPacketConn) SendPunchProbe(target *net.UDPAddr, sessionID string, 
 		return errors.New("invalid punch target or secret")
 	}
 	pkt := encodePunchPacket(punchOpProbe, deriveSessionTag(sessionID), secret)
-	_, err := d.raw.WriteToUDP(pkt, target)
+	_, err := d.send(pkt, target)
 	return err
 }
 
@@ -188,7 +196,7 @@ func (d *DemuxPacketConn) QuerySTUN(ctx context.Context, serverHostPort string) 
 	defer udpCancel()
 
 	t0 := time.Now()
-	if _, err := d.raw.WriteToUDP(reqPkt[:], raddr); err != nil {
+	if _, err := d.send(reqPkt[:], raddr); err != nil {
 		return nil, 0, err
 	}
 
@@ -201,7 +209,7 @@ func (d *DemuxPacketConn) QuerySTUN(ctx context.Context, serverHostPort string) 
 		case <-udpCtx.Done():
 			return nil, 0, udpCtx.Err()
 		case <-retryTimer.C:
-			_, _ = d.raw.WriteToUDP(reqPkt[:], raddr)
+			_, _ = d.send(reqPkt[:], raddr)
 		case rep := <-ch:
 			if rep.err != nil {
 				return nil, 0, rep.err
@@ -248,7 +256,7 @@ func (d *DemuxPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 				if op, valid := verifyPunchPacket(pkt, handler.secret); valid {
 					if op == punchOpProbe && addr != nil {
 						ack := encodePunchPacket(punchOpAck, tag, handler.secret)
-						_, _ = d.raw.WriteToUDP(ack, addr)
+						_, _ = d.send(ack, addr)
 					}
 					if handler.onHit != nil && addr != nil {
 						// Copy `addr` so caller owns an immutable `*net.UDPAddr`

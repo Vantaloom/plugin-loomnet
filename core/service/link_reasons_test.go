@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"vantaloom.dev/plugins/loomnet/core/mesh"
+	"vantaloom.dev/plugins/loomnet/hubtest"
 	"vantaloom.dev/plugins/loomnet/reason"
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/sdk/go/transport"
@@ -57,11 +58,11 @@ func TestOutboundProblemNamesTheRealCause(t *testing.T) {
 	want("对方开了入口但不通", reason.PublicPortClosed)
 
 	h.hubMu.Lock()
-	h.hubPresence = map[string]bool{peer.SPKIFingerprint: false}
+	h.hubPresence = map[string]hubPresence{peer.SPKIFingerprint: {}}
 	h.hubMu.Unlock()
 	want("对方不在线", reason.TargetOffline)
 	h.hubMu.Lock()
-	h.hubPresence[peer.SPKIFingerprint] = true
+	h.hubPresence[peer.SPKIFingerprint] = hubPresence{connected: true}
 	h.hubMu.Unlock()
 
 	peer.PublicPin = "relay"
@@ -93,20 +94,20 @@ func TestInboundProblemComesFromTheOtherSide(t *testing.T) {
 	h.hubState(true, "", nil)
 	peer := mesh.PeerTrust{ID: "peer", SPKIFingerprint: fingerprint("b")}
 	h.hubNodeToMachineID[peer.SPKIFingerprint] = "m2"
-	h.hubPresence = map[string]bool{peer.SPKIFingerprint: true}
+	h.hubPresence = map[string]hubPresence{peer.SPKIFingerprint: {via: true}}
 	h.hubReported = map[string]string{"m2->m1": reason.New(reason.UDPBlocked, "").Error()}
 	if why := reason.Parse(h.inboundProblem(peer, "m1")); why == nil || why.Code != reason.UDPBlocked {
 		t.Fatal(why)
 	}
-	h.hubPresence[peer.SPKIFingerprint] = false
+	h.hubPresence[peer.SPKIFingerprint] = hubPresence{}
 	if why := reason.Parse(h.inboundProblem(peer, "m1")); why == nil || why.Code != reason.SourceOffline {
 		t.Fatal(why)
 	}
 }
 
 func TestPublicDirectoryAllowsApprovedDevicesOnly(t *testing.T) {
-	hub := startFakeHub(t)
-	kernel, _ := hub.kernel(t, hub.URL, nil)
+	hub := hubtest.Start(t)
+	kernel, _ := hub.Kernel(t, hub.URL, nil)
 	h, err := NewHandler(t.Context(), t.TempDir(), Options{KernelURL: kernel, InternalToken: "tok", InitialPeers: []mesh.PeerTrust{
 		{ID: "n-isolated", Name: "隔离的", SPKIFingerprint: fingerprint("c"), Isolated: true},
 	}})
@@ -120,12 +121,12 @@ func TestPublicDirectoryAllowsApprovedDevicesOnly(t *testing.T) {
 		r.Header.Set(transport.CallerPluginHeader, "builtin.loomnet-public")
 		w := httptest.NewRecorder()
 		h.servePublicDirectory(w, r)
-		hub.mu.Lock()
-		defer hub.mu.Unlock()
-		if len(hub.public) == 0 {
+		hub.Lock()
+		defer hub.Unlock()
+		if len(hub.Public) == 0 {
 			return w.Code, w.Header(), nil
 		}
-		return w.Code, w.Header(), hub.public[len(hub.public)-1]
+		return w.Code, w.Header(), hub.Public[len(hub.Public)-1]
 	}
 	eventually(t, "没有登记到 Hub", func() bool { s, _ := h.store.Get(); return s.HubMachineID != "" })
 	cur, _ := h.store.Get()

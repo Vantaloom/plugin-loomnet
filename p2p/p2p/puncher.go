@@ -24,6 +24,7 @@ type PunchOptions struct {
 	HMACSecret           []byte
 	RemoteCapsule        SignedCapsule
 	CustomPeerName       string
+	Pairing              bool // 用户亲手交换过连接码，可以把对方登记成新设备；否则对方必须已经批准过
 	EnableIPv6           bool
 	EnableBirthday       bool
 	BirthdaySocketBudget uint32
@@ -41,6 +42,8 @@ type punchHit struct {
 	auxDemux *DemuxPacketConn // nil = hit on primary DemuxPacketConn
 	strategy string
 }
+
+var errUnapproved = errors.New("p2p: device is not approved")
 
 // ExecuteHolePunch runs the 3-tier cascading NAT hole-punch state machine (`fastp2p` synthesis + QUIC TLS 1.3 SPKI mTLS):
 //   - Tier 1: Dual-stack IPv6 GUA / LAN-CGNAT Hairpin / Open-Internet Reverse Dial
@@ -60,26 +63,35 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 	if strings.EqualFold(peerSPKI, id.SPKIFingerprint) {
 		return nil, errors.New("cannot punch P2P tunnel to self")
 	}
-	peerName := strings.TrimSpace(opts.CustomPeerName)
-	if peerName == "" {
-		peerName = opts.RemoteCapsule.Card.Name
+	// 批准过的设备只用登记好的那份权限，连接码里的不算。
+	peer, known := e.TrustedPeerBySPKI(peerSPKI)
+	if known && peer.Isolated || !known && !opts.Pairing {
+		return nil, errUnapproved
 	}
-	peer := TrustedPeer{
-		ID:            opts.RemoteCapsule.Card.NodeID,
-		Name:          peerName,
-		Role:          opts.RemoteCapsule.Card.Role,
-		OS:            opts.RemoteCapsule.Card.OS,
-		SPKI:          peerSPKI,
-		Endpoints:     slices.Clone(opts.RemoteCapsule.Candidates),
-		AllowedScopes: []string{"*"},
+	if !known {
+		peerName := strings.TrimSpace(opts.CustomPeerName)
+		if peerName == "" {
+			peerName = opts.RemoteCapsule.Card.Name
+		}
+		peer = TrustedPeer{
+			ID:            opts.RemoteCapsule.Card.NodeID,
+			Name:          peerName,
+			Role:          opts.RemoteCapsule.Card.Role,
+			OS:            opts.RemoteCapsule.Card.OS,
+			SPKI:          peerSPKI,
+			Endpoints:     slices.Clone(opts.RemoteCapsule.Candidates),
+			AllowedScopes: []string{"*"},
+		}
 	}
 	// Pre-register peer trust in memory so if the remote peer's inbound QUIC ClientHello wins the race,
 	// `acceptLoop` -> `serveConn` immediately authenticates and adopts the inbound `*quic.Conn`!
-	canonicalPeer, uErr := e.UpsertTrustedPeerStrict(peer)
-	if uErr != nil {
-		return nil, uErr
+	if opts.Pairing {
+		canonicalPeer, uErr := e.UpsertTrustedPeerStrict(peer)
+		if uErr != nil {
+			return nil, uErr
+		}
+		peer = canonicalPeer
 	}
-	peer = canonicalPeer
 
 	// Fast check if an inbound QUIC connection from `peer.ID` already completed!
 	if existingConn, existingSess := e.ActiveConn(peer.ID); existingConn != nil && existingSess != nil {
@@ -243,7 +255,7 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 				})
 			}
 			rtt := max(1, uint32(time.Since(t0).Milliseconds()))
-			if err := e.installWinningSession(peer, conn, auxClose, hit.strategy, rtt); err != nil {
+			if err := e.installWinningSession(peer, opts.Pairing, conn, auxClose, hit.strategy, rtt); err != nil {
 				return nil, err
 			}
 			return &PunchResult{
@@ -425,6 +437,7 @@ func (e *Engine) runBirthdayParadoxPool(
 			continue
 		}
 		aux := WrapDemuxPacketConn(rawUDP)
+		aux.passes = e.passes
 		var handedOff atomic.Bool
 		var pendingHit atomic.Pointer[net.UDPAddr]
 		aux.RegisterPunchSession(opts.SessionID, opts.HMACSecret, func(remote *net.UDPAddr, _ bool) {

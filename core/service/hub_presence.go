@@ -10,11 +10,14 @@ type hubGrant struct{ from, to string }
 
 func (g hubGrant) key() string { return g.from + "->" + g.to }
 
-func topologyFacts(topo hubTopologyResponseDTO, byHubID map[string]hubPeerInfoDTO) (presence map[string]bool, grants []hubGrant, reported map[string]string) {
-	presence, reported = map[string]bool{}, map[string]string{}
+// hubPresence 是一台设备在不在：自己连着 Hub，或者经别的电脑转达。
+type hubPresence struct{ connected, via bool }
+
+func topologyFacts(topo hubTopologyResponseDTO, byHubID map[string]hubPeerInfoDTO) (presence map[string]hubPresence, grants []hubGrant, reported map[string]string) {
+	presence, reported = map[string]hubPresence{}, map[string]string{}
 	for _, m := range byHubID {
 		if m.SPKIFingerprint != "" {
-			presence[m.SPKIFingerprint] = m.HubConnected || m.HubViaMachineID != ""
+			presence[m.SPKIFingerprint] = hubPresence{m.HubConnected, m.HubViaMachineID != ""}
 		}
 	}
 	for _, e := range topo.Edges {

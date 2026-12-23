@@ -11,6 +11,7 @@ Several computers used as one: conversations, terminals, files and agents of one
 | `ui/` | Interface code the plugins share. |
 | `reason/` | The numbered reasons below. |
 | `egress/`, `portmap/`, `delivery/` | Dialling through the user's proxy, port mapping on the router, and whether a failed request may already have run. Shared by the plugins, owned by none. |
+| `hubtest/` | A Hub and a kernel for tests. |
 
 - `access` in the manifests says which methods other machines may not call. Every method that changes this machine, its pairings or its permissions belongs there.
 - Local development expects the main repository checked out at `../../Vantaloom-ui`: the Go SDK, the generated protocol code and the interface SDK come from there.
@@ -42,3 +43,18 @@ Every failure that has a known cause carries one of these codes. It travels in f
 | `proxy-unavailable` | 你设置的代理连不上 | The proxy cannot be resolved or reached. There is no fallback to a direct connection. |
 | `proxy-auth` | 代理的账号或密码不对 | The proxy answers 407. |
 | `proxy-refused` | 代理不允许这个连接 | The proxy answers 403 or another 4xx. |
+
+The parameter `side` of `udp-blocked` says whose network it is: `this` or `other`.
+
+## Hole punching through the Hub
+
+Two approved computers without any route between them swap their addresses over the Hub's signalling connection. The Hub fills in `from`, relays only within one account, and only between computers with an approved link. Both ends sign what they send and check it against the registered key, so the Hub cannot alter it.
+
+```text
+A → Hub → B   {"type":"loom-offer", "to":"<machine B>","payload":{"v":1,"id":"<24 hex>","offer":{"targetNodeId","senderNodeId","senderSpki","kind":"offer","capsule","senderUnixMs","ed25519Signature"}}}
+B → Hub → A   {"type":"loom-answer","to":"<machine A>","payload":{"v":1,"id":"<same>","accepted":true,"answer":"vtl-p2p-answer://…"}}
+              {"type":"loom-answer","to":"<machine A>","payload":{"v":1,"id":"<same>","accepted":false,"code":"<reason code>"}}
+Hub → A       {"type":"loom-nack",  "to":"<machine A>","payload":{"v":1,"id":"<same>","code":"<reason code>"}}   not relayed
+```
+
+B starts punching when it answers, A when the answer arrives, both for 15 seconds. A waits 12 seconds for the answer. Without a `loom-nack` it learns that B is offline from the topology instead.

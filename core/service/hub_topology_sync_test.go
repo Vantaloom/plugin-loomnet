@@ -7,6 +7,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	"vantaloom.dev/plugins/loomnet/hubtest"
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 )
 
@@ -16,10 +17,10 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	hub := startFakeHub(t)
-	edges := hub.edges
-	kA, _ := hub.kernel(t, hub.URL, nil)
-	kB, _ := hub.kernel(t, hub.URL, nil)
+	hub := hubtest.Start(t)
+	edges := hub.Edges
+	kA, _ := hub.Kernel(t, hub.URL, nil)
+	kB, _ := hub.Kernel(t, hub.URL, nil)
 
 	hA, err := NewHandler(ctx, t.TempDir(), Options{KernelURL: kA, InternalToken: "tok-a"})
 	if err != nil {
@@ -41,14 +42,14 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 		t.Fatalf("expected both A and B to auto-register HubMachineID, got A=%q B=%q", stA.HubMachineID, stB.HubMachineID)
 	}
 
-	hub.mu.Lock()
-	edges[stA.HubMachineID+"->"+stB.HubMachineID] = hubTopologyEdgeDTO{
+	hub.Lock()
+	edges[stA.HubMachineID+"->"+stB.HubMachineID] = hubtest.Edge{
 		ID:            "first",
 		FromMachineID: stA.HubMachineID, ToMachineID: stB.HubMachineID,
 		FromMachineName: "NodeA", ToMachineName: "NodeB", AuthState: "pending",
 	}
-	hub.mu.Unlock()
-	hub.push(stB.HubMachineID, hubSignalFrame{Type: "directional-access-request", From: stA.HubMachineID, To: stB.HubMachineID})
+	hub.Unlock()
+	hub.Push(stB.HubMachineID, hubtest.Frame{Type: "directional-access-request", From: stA.HubMachineID, To: stB.HubMachineID})
 	_, _ = hB.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
 	_, _ = hA.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
 
@@ -66,9 +67,9 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		hub.mu.Lock()
+		hub.Lock()
 		st := edges[stA.HubMachineID+"->"+stB.HubMachineID].AuthState
-		hub.mu.Unlock()
+		hub.Unlock()
 		if st == "granted" {
 			break
 		}
@@ -76,9 +77,9 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 	}
 	_, _ = hA.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
 
-	hub.mu.Lock()
+	hub.Lock()
 	gotState := edges[stA.HubMachineID+"->"+stB.HubMachineID].AuthState
-	hub.mu.Unlock()
+	hub.Unlock()
 	if gotState != "granted" {
 		t.Fatalf("expected Hub edge authState=granted after B approved, got %q", gotState)
 	}
@@ -86,11 +87,11 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 	// Pinning an already paired device must suppress even a healthy direct route.
 	key := stA.HubMachineID + "->" + stB.HubMachineID
 	for _, pin := range []string{"relay-a", "relay-b", ""} {
-		hub.mu.Lock()
+		hub.Lock()
 		edge := edges[key]
 		edge.PinnedVia = pin
 		edges[key] = edge
-		hub.mu.Unlock()
+		hub.Unlock()
 		if err := hA.reconcileHubTopologyOnce(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -118,11 +119,11 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"first", "replacement"} {
-		hub.mu.Lock()
+		hub.Lock()
 		edge := edges[key]
 		edge.ID = id
 		edges[key] = edge
-		hub.mu.Unlock()
+		hub.Unlock()
 		if err := hB.reconcileHubTopologyOnce(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -132,9 +133,9 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 			t.Fatalf("unexpected inbound permission for %s: %v", id, allowed)
 		}
 	}
-	hub.mu.Lock()
+	hub.Lock()
 	delete(edges, stA.HubMachineID+"->"+stB.HubMachineID)
-	hub.mu.Unlock()
+	hub.Unlock()
 	_, _ = hB.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
 	_, _ = hA.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
 

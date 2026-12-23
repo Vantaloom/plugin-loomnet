@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -66,6 +67,7 @@ type Options struct {
 	DirectIdentity *loomwire.Identity
 	DirectNodeID   string
 	DirectSelfName string
+	PassUDP        func(to *net.UDPAddr) bool // 见 Engine.PassUDP
 }
 
 type Handler struct {
@@ -89,7 +91,9 @@ type Handler struct {
 	selfName      string
 	selfRole      string
 	pendingOffers map[string]pendingOfferRecord // sessionID -> pending offer
-	lastAutoPunch map[string]int64              // peerID -> lastMeshUpgradeUnixMs
+	punches       map[string]*punchState
+	punchSlots    chan struct{} // 同时打几个洞，多了家用路由器记不过来
+	punchWake     chan struct{}
 }
 
 func NewHandler(parentCtx context.Context, dataRoot string, opts Options) (*Handler, error) {
@@ -133,13 +137,16 @@ func NewHandler(parentCtx context.Context, dataRoot string, opts Options) (*Hand
 		internalToken: tok,
 		internalHTTP:  transport.NewH2CLoopbackClient(),
 		pendingOffers: make(map[string]pendingOfferRecord),
-		lastAutoPunch: make(map[string]int64),
+		punches:       make(map[string]*punchState),
+		punchSlots:    make(chan struct{}, 4),
+		punchWake:     make(chan struct{}, 1),
 	}
 	h.engine = p2p.NewEngine(ctx, kURL, tok, p2p.EngineCallbacks{
 		OnPeerConnected:   h.reportConnectedPeerToCoordinator,
 		ForwardMeshStream: h.forwardInboundMeshStreamToCoordinator,
 	})
 	h.engine.SetInitialPacketSize(cur.InitialMaxPacketSize)
+	h.engine.PassUDP(opts.PassUDP)
 
 	if opts.DirectIdentity != nil {
 		nID := opts.DirectNodeID
@@ -270,10 +277,16 @@ func (h *Handler) backgroundLoop(ctx context.Context) {
 				// Keep NAT / UDP-ASSOCIATE public mapping warm every 12s across all configured witnesses while user exchanges Offer/Answer codes!
 				h.engine.ProbeNAT(ctx, cur.StunServers, false)
 			}
-			if cur.Enabled && cur.AutoMeshDirectUpgrade {
-				h.tryAutoUpgradeMeshPeers(ctx)
-			}
+			h.autoConnect(ctx)
+		case <-h.punchWake:
+			h.autoConnect(ctx)
 		}
+	}
+}
+
+func (h *Handler) autoConnect(ctx context.Context) {
+	if cur, _ := h.store.Get(); cur.Enabled && cur.AutoMeshDirectUpgrade {
+		h.connectApprovedPeers(ctx)
 	}
 }
 
@@ -289,46 +302,6 @@ func (h *Handler) gcExpiredOffers() {
 		}
 	}
 	h.mu.Unlock()
-}
-
-// tryAutoUpgradeMeshPeers automatically upgrades multi-hop `A - B - C` mesh paths into direct 1-hop P2P links via signed mesh signaling!
-func (h *Handler) tryAutoUpgradeMeshPeers(ctx context.Context) {
-	if h.kernelURL == "" {
-		return
-	}
-	loomCli := loomnetv1connect.NewLoomNetServiceClient(h.loomnetHTTPClient(), h.kernelURL, transport.DefaultConnectOptions()...)
-	fCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-	res, err := loomCli.GetFleetSnapshot(fCtx, connect.NewRequest(&loomnetv1.GetFleetSnapshotRequest{}))
-	cancel()
-	if err != nil || res.Msg.GetSnapshot() == nil {
-		return
-	}
-	nowMs := time.Now().UnixMilli()
-	for _, m := range res.Msg.GetSnapshot().GetMachines() {
-		if m.GetIsSelf() || !m.GetOnline() || m.GetIsolated() {
-			continue
-		}
-		if m.GetTransport() != loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_MESH || m.GetHopCount() < 2 {
-			continue
-		}
-		if conn, _ := h.engine.ActiveConn(m.GetId()); conn != nil {
-			continue
-		}
-		h.mu.Lock()
-		lastMs := h.lastAutoPunch[m.GetId()]
-		if nowMs-lastMs < 60_000 {
-			h.mu.Unlock()
-			continue
-		}
-		h.lastAutoPunch[m.GetId()] = nowMs
-		h.mu.Unlock()
-
-		go func(peerID string) {
-			pCtx, pCancel := context.WithTimeout(h.rootCtx, 10*time.Second)
-			defer pCancel()
-			_, _ = h.punchPeerViaMesh(pCtx, peerID)
-		}(m.GetId())
-	}
 }
 
 func (h *Handler) ensureFreshNAT(ctx context.Context) *loomnetp2pv1.NatProfile {

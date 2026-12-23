@@ -330,6 +330,10 @@ func (h *Handler) receiveHubSignals(ctx context.Context, ws *websocket.Conn, hub
 		switch sig.Type {
 		case "directional-access-request", "directional-edge-updated":
 			h.wakeHubReconcile()
+		case signalPunchOffer:
+			go h.receivePunchOffer(ctx, sig)
+		case signalPunchAnswer, signalPunchRefused:
+			h.receivePunchAnswer(sig)
 		case "directional-access-revoked":
 			h.applyHubEdgeRevocation(hubID, strings.TrimSpace(sig.From), strings.TrimSpace(sig.To))
 			h.wakeHubReconcile()

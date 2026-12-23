@@ -188,6 +188,15 @@ func (h *Handler) DescribeTransport(_ context.Context, req *connect.Request[loom
 				Traffic:         tf,
 			})
 		}
+		h.mu.RLock()
+		for id, state := range h.punches {
+			if conn, _ := h.engine.ActiveConn(id); conn == nil && state.problem != nil {
+				links = append(links, &loomnetv1.TransportPeerLink{
+					PeerId: id, Transport: loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_P2P, Detail: state.problem.Error(),
+				})
+			}
+		}
+		h.mu.RUnlock()
 	}
 
 	return connect.NewResponse(&loomnetv1.DescribeTransportResponse{
@@ -215,6 +224,10 @@ func (h *Handler) SyncTrustedPeers(_ context.Context, req *connect.Request[loomn
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("restricted to builtin.loomnet"))
 	}
 	h.engine.SyncTrustedPeers(protoPeersToP2p(req.Msg.GetTrustedPeers()), req.Msg.GetSelfName(), req.Msg.GetSelfRole())
+	select {
+	case h.punchWake <- struct{}{}: // 可能刚批准了新的连线
+	default:
+	}
 	return connect.NewResponse(&loomnetv1.SyncTrustedPeersResponse{}), nil
 }
 
