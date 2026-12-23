@@ -2,8 +2,6 @@ export const NS = "loomnet-p2p"
 
 export const MESSAGES = {
   zh: {
-    "plugin.name": "跨网 P2P 打洞",
-    "plugin.summary": "无需公网 IP 与中转服务器，两步互换连接码即可跨网直连",
     "settings.description": "无需公网 IP，通过两步签名连接码直接穿透家庭宽带与运营商 NAT 建立加密直连",
     "tab.label": "跨网 P2P 打洞",
     "wizard.title": "两步跨网配对",
@@ -65,8 +63,6 @@ export const MESSAGES = {
     "toast.error": "打洞失败：{error}",
   },
   en: {
-    "plugin.name": "Remote P2P Connect",
-    "plugin.summary": "Connect across networks in 2 steps without public IPs or relay servers",
     "settings.description": "Punch direct encrypted tunnels across home and carrier NATs with a 2-step pairing code",
     "tab.label": "Remote P2P",
     "wizard.title": "2-Step Remote Pairing",

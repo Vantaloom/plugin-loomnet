@@ -3,6 +3,13 @@
   "name": "同一局域网与直连",
   "summary": "同一网段自动发现，输入配对码连接",
   "description": "自动发现同一局域网的电脑，输入 6 位配对码连接，也可以用路由器端口映射直连。",
+  "translations": {
+    "en": {
+      "name": "LAN and direct",
+      "summary": "Finds computers on the same network and pairs them with a code",
+      "description": "Finds computers on the same local network by itself and connects them with a 6-digit pairing code. A forwarded router port works too."
+    }
+  },
   "hasSettings": true,
   "locked": false,
   "defaultEnabled": true,

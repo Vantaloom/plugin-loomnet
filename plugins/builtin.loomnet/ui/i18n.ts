@@ -3,7 +3,6 @@ export const NS = "loomnet"
 export const MESSAGES = {
   zh: {
     "plugin.name": "多机互联",
-    "plugin.summary": "连接多台电脑，共享终端、文件与智能体协同",
     "settings.description": "在同一局域网或跨公网安全连接多台设备，自动选择最快路线",
     "device.local": "本机",
     "status.offlineSnapshot": "后端未连接，仅显示本机离线快照",
@@ -99,7 +98,6 @@ export const MESSAGES = {
   },
   en: {
     "plugin.name": "LoomNet",
-    "plugin.summary": "Connect multiple machines for shared terminals, files, and agents",
     "settings.description": "Connect devices across LAN or internet with automatic fastest-route selection",
     "device.local": "Local",
     "status.offlineSnapshot": "Backend offline — showing local snapshot",

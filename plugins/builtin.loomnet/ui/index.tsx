@@ -25,7 +25,7 @@ export const inject = ["ui", "backend", "shell"]
 export const provides = [LOOMNET_SERVICE]
 
 export function apply(ctx: Context): void {
-  ctx.effect(() => registerMessages(NS, MESSAGES, "builtin.loomnet"))
+  ctx.effect(() => registerMessages(NS, MESSAGES))
   const fleet = new LoomnetFleetService(ctx)
   ctx.ui.contribute<MachineSourceEntry>(MACHINE_SOURCES, {
     id: "loomnet",

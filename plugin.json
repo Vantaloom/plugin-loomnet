@@ -9,6 +9,13 @@
   "category": "network",
   "summary": "把几台电脑连起来用",
   "description": "把几台电脑连起来，在一台上用另一台的会话、终端、文件和智能体。局域网、跨网打洞和公网直连各是一个插件，可以单独停用。",
+  "translations": {
+    "en": {
+      "name": "LoomNet",
+      "summary": "Use several computers as one",
+      "description": "Connects your computers, so that one can use the conversations, terminals, files and agents of another. The local network, connections across networks and public addresses are separate plugins and can be turned off on their own."
+    }
+  },
   "permissions": [
     "network"
   ],

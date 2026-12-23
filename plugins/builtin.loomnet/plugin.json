@@ -3,6 +3,13 @@
   "name": "多机互联",
   "summary": "连接几台电脑",
   "description": "管理连着的电脑：配对、授权、隔离，自动选择最快的路线。",
+  "translations": {
+    "en": {
+      "name": "LoomNet",
+      "summary": "Connects your computers",
+      "description": "Manages the connected computers: pairing, permissions and isolation, and picks the fastest route by itself."
+    }
+  },
   "hasSettings": true,
   "locked": false,
   "defaultEnabled": true,

@@ -19,7 +19,7 @@ import { LoomNetPublicPanel, LoomNetPublicStandalonePage } from "./panel"
 export const inject = ["ui", "backend"]
 
 export function apply(ctx: Context): void {
-  ctx.effect(() => registerMessages(NS, MESSAGES, "builtin.loomnet-public"))
+  ctx.effect(() => registerMessages(NS, MESSAGES))
   ctx.ui.contribute<LoomnetTransportPanelEntry>(LOOMNET_TRANSPORT_PANELS, {
     id: "public",
     order: 30,

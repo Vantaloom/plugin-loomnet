@@ -19,7 +19,7 @@ import { LoomNetP2pPanel, LoomNetP2pStandalonePage } from "./panel"
 export const inject = ["ui", "backend"]
 
 export function apply(ctx: Context): void {
-  ctx.effect(() => registerMessages(NS, MESSAGES, "builtin.loomnet-p2p"))
+  ctx.effect(() => registerMessages(NS, MESSAGES))
   ctx.ui.contribute<LoomnetTransportPanelEntry>(LOOMNET_TRANSPORT_PANELS, {
     id: "p2p",
     order: 20,

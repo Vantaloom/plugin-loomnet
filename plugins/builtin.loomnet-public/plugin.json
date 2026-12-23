@@ -3,6 +3,13 @@
   "name": "公网直连",
   "summary": "同账号电脑之间的公网直连和转发",
   "description": "同一账号的电脑经公网地址加密直连，也可以经其中一台转发。",
+  "translations": {
+    "en": {
+      "name": "Public address",
+      "summary": "Direct and relayed connections over a public address",
+      "description": "Computers of the same account connect over a public address, encrypted, and can also be relayed by one of them."
+    }
+  },
   "hasSettings": true,
   "locked": false,
   "defaultEnabled": true,

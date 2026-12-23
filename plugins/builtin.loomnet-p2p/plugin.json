@@ -3,6 +3,13 @@
   "name": "跨网 P2P 打洞",
   "summary": "没有公网 IP 也能跨网直连",
   "description": "两台电脑互换连接码后跨网络直连，不需要公网 IP 和中转服务器。",
+  "translations": {
+    "en": {
+      "name": "P2P across networks",
+      "summary": "Direct connections across networks without a public IP",
+      "description": "Two computers exchange connection codes and connect directly across networks, with no public IP or relay server."
+    }
+  },
   "hasSettings": true,
   "locked": false,
   "defaultEnabled": true,

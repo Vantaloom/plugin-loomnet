@@ -2,8 +2,6 @@ export const NS = "loomnet-lan"
 
 export const MESSAGES = {
   zh: {
-    "plugin.name": "同一局域网与直连",
-    "plugin.summary": "同一 Wi-Fi / 网段自动发现设备，输入 6 位配对码即可连接",
     "settings.description": "自动发现附近设备并用 6 位配对码安全连接，支持路由器端口映射与固定地址直连",
     "tab.label": "同一局域网",
     "discover.title": "附近设备",
@@ -39,8 +37,6 @@ export const MESSAGES = {
     "toast.error": "连接失败：{error}",
   },
   en: {
-    "plugin.name": "LAN & Direct",
-    "plugin.summary": "Auto-discover devices on the same Wi-Fi/LAN and pair with a 6-digit code",
     "settings.description": "Discover nearby devices with a 6-digit PIN, gateway port mapping, and direct host:port links",
     "tab.label": "Same Wi-Fi / LAN",
     "discover.title": "Nearby Devices",

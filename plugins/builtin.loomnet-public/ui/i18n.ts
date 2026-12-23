@@ -2,8 +2,6 @@ export const NS = "loomnet-public"
 
 export const MESSAGES = {
   zh: {
-    "plugin.name": "公网直连",
-    "plugin.summary": "同账号设备间的 TCP 加密直连与跳板转发",
     "settings.description": "公网入口、网卡和转发限制",
     "tab.label": "公网直连",
     listen: "启用监听",
@@ -40,8 +38,6 @@ export const MESSAGES = {
     waiting: "正在读取网络状态",
   },
   en: {
-    "plugin.name": "Public TCP",
-    "plugin.summary": "Encrypted TCP and relays for your devices",
     "settings.description": "Public endpoint, network adapter and relay limits",
     "tab.label": "Public TCP",
     listen: "Listen",
