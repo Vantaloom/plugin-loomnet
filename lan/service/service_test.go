@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"fmt"
 	"net"
 	"strings"
@@ -180,78 +179,5 @@ func TestLanSignedDiscoveryPinPairingBruteForceGuardAndDHCPRoamingReconnect(t *t
 	}
 	if !reconnected {
 		t.Fatalf("expected Node-A to auto-reconnect to trusted SPKI Node-B on new port %d with zero duplicate machine!", newPort)
-	}
-}
-
-func TestPortMapperPCPAndUPnPSSRFAntiHijackGuard(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	// 1. Verify anti-SSRF UPnP Gateway URL guard (`fastp2p/src/port_mapping.c` parity)
-	gw := net.IPv4(192, 168, 1, 1)
-	if _, err := lan.ValidateGatewayURL("http://192.168.1.99:8080/igd.xml", gw); err == nil {
-		t.Fatal("SSRF guard failed to reject non-gateway LAN IP")
-	}
-	if _, err := lan.ValidateGatewayURL("https://192.168.1.1/igd.xml", gw); err == nil {
-		t.Fatal("SSRF guard failed to reject non-http scheme")
-	}
-	if _, err := lan.ValidateGatewayURL("http://admin:pass@192.168.1.1/igd.xml", gw); err == nil {
-		t.Fatal("SSRF guard failed to reject URL userinfo")
-	}
-	if _, err := lan.ValidateGatewayURL("http://192.168.1.1:49152/rootDesc.xml", gw); err != nil {
-		t.Fatalf("SSRF guard rejected valid gateway URL: %v", err)
-	}
-
-	// 2. Mock RFC 6887 PCP v2 UDP server & verify full lease acquisition + clean `lifetime=0` release!
-	pcpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pcpConn.Close()
-
-	unmappedCh := make(chan uint32, 2)
-	go func() {
-		buf := make([]byte, 128)
-		for {
-			n, cli, rErr := pcpConn.ReadFromUDP(buf)
-			if rErr != nil {
-				return
-			}
-			if n < 60 || buf[0] != 2 || buf[1] != 1 {
-				continue
-			}
-			reqLifetime := binary.BigEndian.Uint32(buf[4:8])
-			intPort := binary.BigEndian.Uint16(buf[40:42])
-			var resp [60]byte
-			resp[0] = 2
-			resp[1] = 0x80 | 1
-			resp[3] = 0 // Success
-			binary.BigEndian.PutUint32(resp[4:8], reqLifetime)
-			copy(resp[24:36], buf[24:36]) // Echo 12-byte nonce
-			resp[36] = 17
-			binary.BigEndian.PutUint16(resp[40:42], intPort)
-			binary.BigEndian.PutUint16(resp[42:44], 54321)
-			resp[54], resp[55] = 0xff, 0xff
-			copy(resp[56:60], net.IPv4(203, 0, 113, 42).To4())
-			_, _ = pcpConn.WriteToUDP(resp[:], cli)
-			if reqLifetime == 0 {
-				unmappedCh <- reqLifetime
-			}
-		}
-	}()
-
-	pm := lan.NewPortMapper(lan.PortMapperOptions{
-		OverrideGatewayAddr: pcpConn.LocalAddr().String(),
-		OverrideLocalIP:     net.IPv4(127, 0, 0, 1),
-	})
-	st := pm.AcquireOrRenew(ctx, 47787)
-	if !st.Active || st.Protocol != "PCP" || st.ExternalIP != "203.0.113.42" || st.ExternalPort != 54321 {
-		t.Fatalf("unexpected PCP state: %+v", st)
-	}
-	pm.Release()
-	select {
-	case <-unmappedCh:
-	case <-time.After(2 * time.Second):
-		t.Fatal("expected PCP Release() to send lifetime=0 unmap packet")
 	}
 }

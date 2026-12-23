@@ -15,6 +15,7 @@ import (
 	"connectrpc.com/connect"
 
 	"vantaloom.dev/plugins/loomnet/lan/lan"
+	"vantaloom.dev/plugins/loomnet/portmap"
 	commonv1 "vantaloom.dev/proto/gen/vantaloom/common/v1"
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1/loomnetv1connect"
@@ -55,7 +56,7 @@ type Options struct {
 	InternalToken       string
 	DiscoveryPort       int
 	ExtraDiscoveryAddrs []string
-	PortMapperOpts      lan.PortMapperOptions
+	PortMapperOpts      portmap.Options
 	// DirectIdentity allows standalone unit testing without a running Kernel supervisor.
 	DirectIdentity *loomwire.Identity
 	DirectNodeID   string
@@ -77,7 +78,7 @@ type Handler struct {
 
 	quicNode   *lan.QuicNode
 	discovery  *lan.DiscoveryEngine
-	portMapper *lan.PortMapper
+	portMapper *portmap.Mapper
 
 	mu          sync.RWMutex
 	identity    *loomwire.Identity
@@ -113,7 +114,7 @@ func NewHandler(parentCtx context.Context, dataRoot string, opts Options) (*Hand
 		kernelURL:     kURL,
 		internalToken: tok,
 		internalHTTP:  transport.NewH2CLoopbackClient(),
-		portMapper:    lan.NewPortMapper(opts.PortMapperOpts),
+		portMapper:    portmap.New(opts.PortMapperOpts),
 		autoDialing:   make(map[string]int64),
 	}
 
@@ -272,7 +273,7 @@ func (h *Handler) refreshPortMapIfEnabled(ctx context.Context) {
 	}
 	port := h.quicNode.ListenPort()
 	if port > 0 && port <= 65535 {
-		h.portMapper.AcquireOrRenew(ctx, uint16(port))
+		h.portMapper.AcquireOrRenew(ctx, uint16(port), uint16(port))
 	}
 }
 

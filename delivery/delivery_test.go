@@ -33,7 +33,9 @@ func through(t *testing.T, next RoundTrip) (*http.Response, error) {
 
 func TestTheResultSurvivesThePlugin(t *testing.T) {
 	fail := func(err error) RoundTrip {
-		return func(context.Context, string, commonv1.QosTier, *http.Request) (*http.Response, error) { return nil, err }
+		return func(context.Context, string, commonv1.QosTier, *http.Request) (*http.Response, error) {
+			return nil, err
+		}
 	}
 	if _, err := through(t, fail(NotSent(errors.New("没有线路")))); !IsNotSent(err) || err.Error() != "没有线路" {
 		t.Fatalf("not sent became %v", err)

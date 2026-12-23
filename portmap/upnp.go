@@ -1,4 +1,4 @@
-package lan
+package portmap
 
 import (
 	"context"
@@ -75,14 +75,14 @@ type upnpRootXML struct {
 	} `xml:"device>serviceList>service"`
 }
 
-func (pm *PortMapper) tryUPnPIGDMap(ctx context.Context, ssdpAddr string, gwIP, localIP net.IP, internalPort uint16, leaseSec uint32) (PortMappingState, error) {
+func tryUPnPIGDMap(ctx context.Context, ssdpAddr string, gwIP, localIP net.IP, m mapping) (State, error) {
 	raddr, err := net.ResolveUDPAddr("udp4", ssdpAddr)
 	if err != nil {
-		return PortMappingState{}, err
+		return State{}, err
 	}
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 	if err != nil {
-		return PortMappingState{}, err
+		return State{}, err
 	}
 	defer conn.Close()
 
@@ -111,27 +111,27 @@ func (pm *PortMapper) tryUPnPIGDMap(ctx context.Context, ssdpAddr string, gwIP, 
 		}
 	}
 	if locURL == nil {
-		return PortMappingState{}, errors.New("upnp-igd gateway not discovered")
+		return State{}, errors.New("upnp-igd gateway not discovered")
 	}
 
 	hc := newPinnedGatewayHTTPClient(gwIP)
 	descReq, err := http.NewRequestWithContext(ctx, http.MethodGet, locURL.String(), nil)
 	if err != nil {
-		return PortMappingState{}, err
+		return State{}, err
 	}
 	descResp, err := hc.Do(descReq)
 	if err != nil {
-		return PortMappingState{}, err
+		return State{}, err
 	}
 	xmlBytes, _ := io.ReadAll(io.LimitReader(descResp.Body, maxUPnPXMLBytes))
 	_ = descResp.Body.Close()
 	if descResp.StatusCode < 200 || descResp.StatusCode >= 300 {
-		return PortMappingState{}, fmt.Errorf("upnp description HTTP %d", descResp.StatusCode)
+		return State{}, fmt.Errorf("upnp description HTTP %d", descResp.StatusCode)
 	}
 
 	var doc upnpRootXML
 	if err := xml.Unmarshal(xmlBytes, &doc); err != nil {
-		return PortMappingState{}, err
+		return State{}, err
 	}
 	var serviceURN, rawCtrl string
 	allSvcs := append(doc.Services, doc.DirectServices...)
@@ -143,48 +143,48 @@ func (pm *PortMapper) tryUPnPIGDMap(ctx context.Context, ssdpAddr string, gwIP, 
 		}
 	}
 	if serviceURN == "" || rawCtrl == "" {
-		return PortMappingState{}, errors.New("upnp-igd WANIPConnection service missing")
+		return State{}, errors.New("upnp-igd WANIPConnection service missing")
 	}
 	resolvedCtrl, err := locURL.Parse(rawCtrl)
 	if err != nil {
-		return PortMappingState{}, err
+		return State{}, err
 	}
 	if _, err := ValidateGatewayURL(resolvedCtrl.String(), gwIP); err != nil {
-		return PortMappingState{}, err
+		return State{}, err
 	}
 
 	addBody := fmt.Sprintf(
-		`<u:AddPortMapping xmlns:u="%s"><NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>UDP</NewProtocol><NewInternalPort>%d</NewInternalPort><NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>Vantaloom-LoomNet</NewPortMappingDescription><NewLeaseDuration>%d</NewLeaseDuration></u:AddPortMapping>`,
-		serviceURN, internalPort, internalPort, localIP.To4().String(), leaseSec,
+		`<u:AddPortMapping xmlns:u="%s"><NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>%s</NewProtocol><NewInternalPort>%d</NewInternalPort><NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>Vantaloom-LoomNet</NewPortMappingDescription><NewLeaseDuration>%d</NewLeaseDuration></u:AddPortMapping>`,
+		serviceURN, m.external, m.protocol, m.internal, localIP.To4().String(), m.lifetimeSec,
 	)
 	if _, err := soapCallPinned(ctx, hc, resolvedCtrl.String(), serviceURN, "AddPortMapping", addBody); err != nil {
-		return PortMappingState{}, err
+		return State{}, err
 	}
 
 	ipXml, err := soapCallPinned(ctx, hc, resolvedCtrl.String(), serviceURN, "GetExternalIPAddress", fmt.Sprintf(`<u:GetExternalIPAddress xmlns:u="%s"></u:GetExternalIPAddress>`, serviceURN))
 	extIP := extractXMLTag(ipXml, "NewExternalIPAddress")
 	if err != nil || net.ParseIP(extIP) == nil {
-		return PortMappingState{}, errors.New("upnp-igd failed to verify external ip")
+		return State{}, errors.New("upnp-igd failed to verify external ip")
 	}
 
-	return PortMappingState{
+	return State{
 		Active:             true,
 		Protocol:           "UPnP-IGD",
 		ExternalIP:         extIP,
-		ExternalPort:       uint32(internalPort),
-		LeaseExpiresUnixMs: time.Now().Add(time.Duration(leaseSec) * time.Second).UnixMilli(),
+		ExternalPort:       uint32(m.external),
+		LeaseExpiresUnixMs: time.Now().Add(time.Duration(m.lifetimeSec) * time.Second).UnixMilli(),
 		upnpControlURL:     resolvedCtrl.String(),
 		upnpServiceURN:     serviceURN,
 	}, nil
 }
 
-func (pm *PortMapper) upnpDeletePortMapping(ctx context.Context, gwIP net.IP, ctrlURL, serviceURN string, extPort uint16) error {
+func upnpDeletePortMapping(ctx context.Context, gwIP net.IP, ctrlURL, serviceURN string, m mapping) error {
 	if _, err := ValidateGatewayURL(ctrlURL, gwIP); err != nil {
 		return err
 	}
 	body := fmt.Sprintf(
-		`<u:DeletePortMapping xmlns:u="%s"><NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>UDP</NewProtocol></u:DeletePortMapping>`,
-		serviceURN, extPort,
+		`<u:DeletePortMapping xmlns:u="%s"><NewRemoteHost></NewRemoteHost><NewExternalPort>%d</NewExternalPort><NewProtocol>%s</NewProtocol></u:DeletePortMapping>`,
+		serviceURN, m.external, m.protocol,
 	)
 	_, err := soapCallPinned(ctx, newPinnedGatewayHTTPClient(gwIP), ctrlURL, serviceURN, "DeletePortMapping", body)
 	return err

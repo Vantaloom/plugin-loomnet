@@ -81,9 +81,9 @@ func TestFailoverKeepsWritesFromRunningTwice(t *testing.T) {
 		first  delivery.RoundTrip
 		moved  bool
 	}{
-		"写操作没有送出，换线":      {http.MethodPost, unsent, true},
-		"写操作送出后中断，不重放":    {http.MethodPost, lost, false},
-		"读操作送出后中断，换线":     {http.MethodGet, lost, true},
+		"写操作没有送出，换线":       {http.MethodPost, unsent, true},
+		"写操作送出后中断，不重放":     {http.MethodPost, lost, false},
+		"读操作送出后中断，换线":      {http.MethodGet, lost, true},
 		"首选线路的插件已停用，写操作换线": {http.MethodPost, nil, true},
 	} {
 		t.Run(name, func(t *testing.T) {
