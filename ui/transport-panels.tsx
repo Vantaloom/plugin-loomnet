@@ -1,6 +1,7 @@
 // 各种连接方式和「多机互联」设置页之间的约定：一种方式在那一页上占一栏，另有自己的子页。
 
 import type * as React from "react"
+import type { LabelText } from "@vantaloom/workbench-kernel"
 
 /** 「多机互联」在「定制与扩展」弹窗里的页 id。 */
 export const LOOMNET_SETTINGS_PAGE = "loomnet"
@@ -15,7 +16,7 @@ export interface LoomnetTransportPanelProps {
 export interface LoomnetTransportPanelEntry {
   id: string
   order?: number
-  label: string
+  label: LabelText
   icon?: React.ComponentType<{ className?: string }>
   render: (props: LoomnetTransportPanelProps) => React.ReactNode
 }

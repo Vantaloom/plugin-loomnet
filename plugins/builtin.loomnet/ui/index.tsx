@@ -49,9 +49,9 @@ export function apply(ctx: Context): void {
     group: "extensions",
     order: 25,
     scope: "user",
-    label: t(NS, "plugin.name"),
+    label: () => t(NS, "plugin.name"),
     icon: MonitorSmartphoneIcon,
-    description: t(NS, "settings.description"),
+    description: () => t(NS, "settings.description"),
     mode: "scroll",
     render: () => <LoomNetSettingsPage />,
   }

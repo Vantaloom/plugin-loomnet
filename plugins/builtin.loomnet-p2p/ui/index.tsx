@@ -23,7 +23,7 @@ export function apply(ctx: Context): void {
   ctx.ui.contribute<LoomnetTransportPanelEntry>(LOOMNET_TRANSPORT_PANELS, {
     id: "p2p",
     order: 20,
-    label: t(NS, "tab.label"),
+    label: () => t(NS, "tab.label"),
     icon: ZapIcon,
     render: (props) => <LoomNetP2pPanel {...props} />,
   })
@@ -33,9 +33,9 @@ export function apply(ctx: Context): void {
     group: "extensions",
     order: 27,
     scope: "user",
-    label: t(NS, "tab.label"),
+    label: () => t(NS, "tab.label"),
     icon: ZapIcon,
-    description: t(NS, "settings.description"),
+    description: () => t(NS, "settings.description"),
     mode: "scroll",
     render: () => <LoomNetP2pStandalonePage />,
   })

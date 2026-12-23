@@ -17,7 +17,7 @@ import { toast } from "@vantaloom/ui/components/sonner"
 import { cn } from "@vantaloom/ui/lib/utils"
 
 import { Hint } from "@vantaloom/plugin-sdk/shared/hint"
-import { useT } from "@vantaloom/plugin-sdk/shared/i18n"
+import { useT, useTranslateLabel } from "@vantaloom/plugin-sdk/shared/i18n"
 
 import {
   LOOMNET_TRANSPORT_PANELS,
@@ -66,6 +66,7 @@ function LoomNetSettingsBody({ targetNodeId }: { targetNodeId: string }) {
     [targetNodeId]
   )
   const snap = useLoomnetValue(selectSnap, null)
+  const translateLabel = useTranslateLabel()
   const transportPanels = useContributions<LoomnetTransportPanelEntry>(LOOMNET_TRANSPORT_PANELS)
 
   const selfNode = snap?.machines.find((m) => m.isSelf)
@@ -394,7 +395,7 @@ function LoomNetSettingsBody({ targetNodeId }: { targetNodeId: string }) {
                     )}
                   >
                     {p.icon ? <p.icon className="size-3.5" /> : <NetworkIcon className="size-3.5" />}
-                    <span>{p.label}</span>
+                    <span>{translateLabel(p.label)}</span>
                   </button>
                 ))}
               </div>

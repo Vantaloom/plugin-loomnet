@@ -17,7 +17,6 @@ import {
   SetPeerRoutePreferenceRequestSchema,
   UpdateLocalNodeProfileRequestSchema,
 } from "@vantaloom/contracts"
-import { type FleetSummary, KERNEL_TOPICS } from "@vantaloom/workbench-kernel"
 import { type Context, Service } from "cordis"
 
 import {
@@ -28,6 +27,9 @@ import {
   mapProtoTransport,
   SELF_ONLY,
 } from "../api"
+
+/** 后端在设备或 Hub 连接有变化时发布，收到就重新取一次快照。 */
+const FLEET_TOPIC = "loomnet.fleet"
 
 const DEFAULT_HUB: LoomHubLink = {
   loggedIn: false,
@@ -44,9 +46,7 @@ export class LoomnetFleetService extends Service implements LoomnetService {
   private fleetTrafficState: LoomTrafficStats | null = null
   private snapshotsByNode = new Map<string, LoomNetSnapshot>()
   private isLive = false
-  private hasRpcSnapshot = false
   private syncedBootKey: string | null = null
-  private lastTopicRef: FleetSummary | null = null
   /** 换账号或停用后加一，晚到的回答作废。 */
   private epoch = 0
   private readonly listeners = new Set<() => void>()
@@ -66,31 +66,18 @@ export class LoomnetFleetService extends Service implements LoomnetService {
         }
       } else {
         this.syncedBootKey = null
-        this.hasRpcSnapshot = false
         this.snapshotsByNode.clear()
-        this.syncFromTopicFallback()
       }
       this.emit()
     }
 
-    const onTopic = () => {
-      if (!this.isConnectV1() || !this.hasRpcSnapshot) {
-        this.syncFromTopicFallback()
-        this.emit()
-      } else {
-        void this.pullSnapshot("local")
-      }
-    }
-
     const unsubConn = ctx.backend.subscribeConnection(onBackendChange)
-    const unsubTopic = ctx.backend.subscribeTopic(KERNEL_TOPICS.fleet, onTopic)
+    const unsubTopic = ctx.backend.subscribeTopic(FLEET_TOPIC, () => void this.pullSnapshot("local"))
     onBackendChange()
 
     ctx.on?.("backend/account-switched", () => {
       this.epoch++
       this.syncedBootKey = null
-      this.hasRpcSnapshot = false
-      this.lastTopicRef = null
       this.snapshotsByNode.clear()
       this.fleetTrafficState = null
       this.hubState = DEFAULT_HUB
@@ -142,17 +129,6 @@ export class LoomnetFleetService extends Service implements LoomnetService {
     for (const fn of [...this.listeners]) fn()
   }
 
-  private syncFromTopicFallback(): void {
-    const fleet = this.ctx.backend.getTopic<FleetSummary | null>(KERNEL_TOPICS.fleet, null)
-    if (!fleet || fleet === this.lastTopicRef) return
-    this.lastTopicRef = fleet
-    this.hubState = fleet.hub
-    this.machineList =
-      fleet.machines.length > 0
-        ? [...fleet.machines].sort((a, b) => Number(b.isSelf) - Number(a.isSelf))
-        : SELF_ONLY
-  }
-
   private applySnapshot(cleanNode: string, snap?: LoomNetSnapshot): void {
     if (!snap) return
     this.snapshotsByNode.set(cleanNode, snap)
@@ -160,7 +136,6 @@ export class LoomnetFleetService extends Service implements LoomnetService {
       this.emit()
       return
     }
-    this.hasRpcSnapshot = true
     if (snap.hub) {
       this.hubState = {
         loggedIn: snap.hub.loggedIn,

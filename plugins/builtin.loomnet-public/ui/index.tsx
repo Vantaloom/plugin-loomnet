@@ -23,7 +23,7 @@ export function apply(ctx: Context): void {
   ctx.ui.contribute<LoomnetTransportPanelEntry>(LOOMNET_TRANSPORT_PANELS, {
     id: "public",
     order: 30,
-    label: t(NS, "tab.label"),
+    label: () => t(NS, "tab.label"),
     icon: GlobeIcon,
     render: (props) => <LoomNetPublicPanel {...props} />,
   })
@@ -33,9 +33,9 @@ export function apply(ctx: Context): void {
     group: "extensions",
     order: 28,
     scope: "user",
-    label: t(NS, "tab.label"),
+    label: () => t(NS, "tab.label"),
     icon: GlobeIcon,
-    description: t(NS, "settings.description"),
+    description: () => t(NS, "settings.description"),
     mode: "scroll",
     render: () => <LoomNetPublicStandalonePage />,
   })
