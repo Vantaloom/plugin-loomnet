@@ -71,6 +71,7 @@ type persistedLoomState struct {
 	BlockedTransitIDs []string                 `json:"blockedTransitIds,omitempty"`
 	RevokedInbound    []string                 `json:"revokedInbound,omitempty"`
 	InboundEdgeIDs    map[string]string        `json:"inboundEdgeIds,omitempty"`
+	OutboundEdgeIDs   map[string]string        `json:"outboundEdgeIds,omitempty"`
 }
 
 func randomShortHex(n int) string {
@@ -317,7 +318,7 @@ func upsertPeerStrictSlice(inPeers []mesh.PeerTrust, p mesh.PeerTrust, selfID, s
 		if p.AllowTransit != nil {
 			prev.AllowTransit = mesh.BoolPtr(*p.AllowTransit)
 		}
-		if p.OutboundAuthState != "" {
+		if p.OutboundAuthState != "" || (p.AllowOutbound != nil && !*p.AllowOutbound) {
 			prev.OutboundAuthState = p.OutboundAuthState
 		}
 		if p.ViaHopNodeID != "" {

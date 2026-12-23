@@ -335,7 +335,9 @@ func (h *Handler) receiveHubSignals(ctx context.Context, ws *websocket.Conn, hub
 		case signalPunchAnswer, signalPunchRefused:
 			h.receivePunchAnswer(sig)
 		case "directional-access-revoked":
+			h.hubReconcileMu.Lock()
 			h.applyHubEdgeRevocation(hubID, strings.TrimSpace(sig.From), strings.TrimSpace(sig.To))
+			h.hubReconcileMu.Unlock()
 			h.wakeHubReconcile()
 		}
 	}

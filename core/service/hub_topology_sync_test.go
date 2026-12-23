@@ -7,6 +7,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	"vantaloom.dev/plugins/loomnet/core/mesh"
 	"vantaloom.dev/plugins/loomnet/hubtest"
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 )
@@ -33,8 +34,14 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 	}
 	defer hB.Close()
 
-	_, _ = hA.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
-	_, _ = hB.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
+	syncFleet := func(h *Handler) {
+		t.Helper()
+		if _, err := h.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncFleet(hA)
+	syncFleet(hB)
 
 	stA, _ := hA.store.Get()
 	stB, _ := hB.store.Get()
@@ -50,8 +57,8 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 	}
 	hub.Unlock()
 	hub.Push(stB.HubMachineID, hubtest.Frame{Type: "directional-access-request", From: stA.HubMachineID, To: stB.HubMachineID})
-	_, _ = hB.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
-	_, _ = hA.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
+	syncFleet(hB)
+	syncFleet(hA)
 
 	snapB, _ := hB.GetFleetSnapshot(ctx, connect.NewRequest(&loomnetv1.GetFleetSnapshotRequest{}))
 	if len(snapB.Msg.GetSnapshot().GetPendingInboundPrompts()) != 1 {
@@ -75,7 +82,7 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
-	_, _ = hA.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
+	syncFleet(hA)
 
 	hub.Lock()
 	gotState := edges[stA.HubMachineID+"->"+stB.HubMachineID].AuthState
@@ -136,13 +143,61 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 	hub.Lock()
 	delete(edges, stA.HubMachineID+"->"+stB.HubMachineID)
 	hub.Unlock()
-	_, _ = hB.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
-	_, _ = hA.SyncHubFleet(ctx, connect.NewRequest(&loomnetv1.SyncHubFleetRequest{}))
+	syncFleet(hB)
+	syncFleet(hA)
 
 	stBAfter, _ := hB.store.Get()
 	for _, p := range stBAfter.Peers {
 		if p.InboundAllowed() {
 			t.Fatalf("expected B to revoke inbound access when Hub deleted edge A->B, peer=%+v", p)
 		}
+	}
+}
+
+func TestHubRevocationAcrossRestart(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	open := func() *Handler {
+		h, err := NewHandler(ctx, dir, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	h := open()
+	fp, lan := fingerprint("a"), fingerprint("b")
+	for _, p := range []mesh.PeerTrust{
+		{ID: "local-name", SPKIFingerprint: fp, AllowInbound: mesh.BoolPtr(true), AllowOutbound: mesh.BoolPtr(true), AllowTransit: mesh.BoolPtr(true)},
+		{ID: "lan-only", SPKIFingerprint: lan, AllowInbound: mesh.BoolPtr(true)},
+	} {
+		if _, err := h.persistVerifiedPeer(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
+		s.InboundEdgeIDs = map[string]string{fp: "old"}
+		s.OutboundEdgeIDs = map[string]string{fp: "reverse"}
+		s.PendingPrompts = []persistedInboundPrompt{{RequestID: "hub-old", FromSPKI: fp}, {RequestID: "req-lan", FromSPKI: lan}}
+		return s, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	h = open()
+	defer h.Close()
+	cur, _ := h.store.Get()
+	if changed, err := h.dropExpiredHubAccess(cur, map[string]string{fp: "pending"}, map[string]string{fp: "new"}, cur.OutboundEdgeIDs); err != nil || !changed {
+		t.Fatalf("replacement: changed=%v error=%v", changed, err)
+	}
+	cur, _ = h.store.Get()
+	if len(cur.Peers) != 2 || cur.Peers[0].InboundAllowed() || !cur.Peers[0].OutboundAllowed() || cur.Peers[0].TransitAllowed() || len(cur.PendingPrompts) != 1 || cur.PendingPrompts[0].RequestID != "req-lan" {
+		t.Fatal("new pending edge inherited access, or unrelated direction changed")
+	}
+	if _, err := h.dropExpiredHubAccess(cur, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ = h.store.Get()
+	if len(cur.Peers) != 1 || cur.Peers[0].ID != "lan-only" || !cur.Peers[0].InboundAllowed() {
+		t.Fatal("device removal affected LAN peer or left a grant")
 	}
 }

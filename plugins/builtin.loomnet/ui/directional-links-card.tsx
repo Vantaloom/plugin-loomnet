@@ -17,10 +17,9 @@ import { Input } from "@vantaloom/ui/components/input"
 import { toast } from "@vantaloom/ui/components/sonner"
 import { cn } from "@vantaloom/ui/lib/utils"
 
-import { Hint } from "@vantaloom/plugin-sdk/shared/hint"
 import { useT } from "@vantaloom/plugin-sdk/shared/i18n"
 
-import { problemText } from "../../../ui/reason"
+import { openTutorial, parseReason, problemText } from "../../../ui/reason"
 import { useLoomnet, useLoomnetValue } from "./api"
 import { NS } from "./i18n"
 import { formatTrafficRate, toSafeNumber } from "./traffic-format"
@@ -105,6 +104,8 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
 
   const renderEdgeRow = (edge: LoomDirectionalEdge, mode: "outbound" | "inbound") => {
     const peerId = mode === "outbound" ? edge.toNodeId : edge.fromNodeId
+    const reason = parseReason(edge.lastError)
+    const hub = snap?.hub?.hubEndpoint
     const txRate = formatTrafficRate(edge.traffic?.txBytesPerSec)
     const rxRate = formatTrafficRate(edge.traffic?.rxBytesPerSec)
     const handshakeTime =
@@ -118,7 +119,7 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
     return (
       <div
         key={edge.edgeId}
-        className="flex min-h-12 items-center justify-between gap-3 border-b border-border px-4 py-2.5 last:border-b-0"
+        className="flex min-h-12 flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2.5 last:border-b-0"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <span className="truncate text-body font-medium text-foreground">
@@ -149,13 +150,7 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
           ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {edge.lastError ? (
-            <Hint label={problemText(edge.lastError)} side="top">
-              <span>{renderEdgeBadge(edge)}</span>
-            </Hint>
-          ) : (
-            renderEdgeBadge(edge)
-          )}
+          {renderEdgeBadge(edge)}
           <Button
             type="button"
             variant="outline"
@@ -166,6 +161,13 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
             {mode === "outbound" ? _t("dir.closeOutbound") : _t("dir.revokeInbound")}
           </Button>
         </div>
+        {edge.lastError && !edge.connected && <div role="alert" className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-warning/35 bg-warning/5 p-3 text-label">
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="font-medium">{reason ? problemText(edge.lastError) : _t("dir.unknown")}</p>
+            <p className="text-muted-foreground">{_t("dir.check")}</p>
+          </div>
+          {hub && <Button type="button" variant="outline" size="xs" onClick={() => openTutorial(hub, reason?.code ?? "")}>{_t("device.solve")}</Button>}
+        </div>}
       </div>
     )
   }

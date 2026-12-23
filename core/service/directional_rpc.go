@@ -280,10 +280,12 @@ func (h *Handler) DecideInboundAccess(
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request_id or from_node_id is required"))
 	}
 
+	h.hubReconcileMu.Lock()
+	defer h.hubReconcileMu.Unlock()
 	var matched *persistedInboundPrompt
 	_, _, err := h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
 		idx := slices.IndexFunc(s.PendingPrompts, func(p persistedInboundPrompt) bool {
-			return (reqID != "" && p.RequestID == reqID) || (fromID != "" && p.FromNodeID == fromID)
+			return (reqID == "" || p.RequestID == reqID) && (fromID == "" || p.FromNodeID == fromID)
 		})
 		if idx < 0 {
 			return s, errors.New("pending inbound access prompt not found")
@@ -372,8 +374,8 @@ func (h *Handler) DecideInboundAccess(
 	}), nil
 }
 
-func (h *Handler) removePeerInternal(peerID string) {
-	_, _, _ = h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
+func (h *Handler) removePeerInternal(peerID string) error {
+	_, _, err := h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
 		idx := slices.IndexFunc(s.Peers, func(p mesh.PeerTrust) bool { return p.ID == peerID })
 		if idx >= 0 {
 			s.Peers = slices.Delete(s.Peers, idx, idx+1)
@@ -384,6 +386,7 @@ func (h *Handler) removePeerInternal(peerID string) {
 		return s, nil
 	})
 	h.meshNode.RemoveTrustedPeer(peerID)
+	return err
 }
 
 func (h *Handler) RevokeDirectionalAccess(

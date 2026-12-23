@@ -141,7 +141,13 @@ func Start(t *testing.T) *Hub {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		key := body.FromMachineID + "->" + body.ToMachineID
 		f.Lock()
-		cur := f.Edges[key]
+		cur, exists := f.Edges[key]
+		// Match the Hub's update-only API. Late telemetry cannot recreate a deleted edge.
+		if !exists {
+			f.Unlock()
+			http.Error(w, "missing edge", http.StatusBadRequest)
+			return
+		}
 		cur.FromMachineID, cur.ToMachineID = body.FromMachineID, body.ToMachineID
 		if body.AuthState != "" {
 			cur.AuthState = body.AuthState

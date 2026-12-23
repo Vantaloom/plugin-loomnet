@@ -2,6 +2,8 @@ export const NS = "loomnet"
 
 export const MESSAGES = {
   zh: {
+    "dir.unknown": "尚未建立连接",
+    "dir.check": "先在发起访问的电脑检查 Hub 登录和代理，再在目标电脑确认授权与网络入口。",
     "plugin.name": "多机互联",
     "settings.description": "连接你的几台电脑，自动选最快的路线",
     "device.local": "本机",
@@ -121,6 +123,8 @@ export const MESSAGES = {
     "prompt.deniedToast": "已拒绝该访问请求",
   },
   en: {
+    "dir.unknown": "Connection not established",
+    "dir.check": "Check the Hub login and proxy on the requesting computer, then permissions and network access on the destination.",
     "plugin.name": "LoomNet",
     "settings.description": "Connect your computers over the fastest route",
     "device.local": "Local",

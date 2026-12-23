@@ -42,5 +42,7 @@ export function problemText(text: string, locale?: string): string {
 
 /** Hub 教程里和编号同名的那一节。 */
 export function openTutorial(hubEndpoint: string, code: string): void {
-  window.open(`${hubEndpoint.replace(/\/+$/, "")}/#docs/troubleshooting/${code}`, "_blank", "noopener,noreferrer")
+  if (!/^https?:\/\//i.test(hubEndpoint)) return
+  const part = /^[a-z][a-z0-9-]*$/.test(code) ? "/" + code : ""
+  window.open(`${hubEndpoint.replace(/\/+$/, "")}/#docs/connect-fix${part}`, "_blank", "noopener,noreferrer")
 }

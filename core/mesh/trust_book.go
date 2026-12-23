@@ -134,7 +134,7 @@ func (m *MeshNode) UpsertTrustedPeerStrict(p PeerTrust) (PeerTrust, error) {
 		if p.AllowTransit != nil {
 			prev.AllowTransit = BoolPtr(*p.AllowTransit)
 		}
-		if p.OutboundAuthState != "" {
+		if p.OutboundAuthState != "" || (p.AllowOutbound != nil && !*p.AllowOutbound) {
 			prev.OutboundAuthState = p.OutboundAuthState
 		}
 		if p.ViaHopNodeID != "" {

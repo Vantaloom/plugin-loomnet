@@ -3,8 +3,59 @@ package service
 import (
 	"slices"
 	"strings"
+
 	"vantaloom.dev/plugins/loomnet/core/mesh"
 )
+
+func (h *Handler) dropExpiredHubAccess(cur persistedLoomState, states, incoming, outgoing map[string]string) (bool, error) {
+	stalePrompt := func(p persistedInboundPrompt) bool {
+		fp := strings.ToLower(p.FromSPKI)
+		return strings.HasPrefix(p.RequestID, "hub-") && (states[fp] != "pending" ||
+			(cur.InboundEdgeIDs[fp] != "" && cur.InboundEdgeIDs[fp] != incoming[fp]))
+	}
+	changed := slices.ContainsFunc(cur.PendingPrompts, stalePrompt)
+	if changed {
+		if _, _, err := h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
+			s.PendingPrompts = slices.DeleteFunc(s.PendingPrompts, stalePrompt)
+			return s, nil
+		}); err != nil {
+			return false, err
+		}
+	}
+	for _, p := range cur.Peers {
+		fp := strings.ToLower(p.SPKIFingerprint)
+		_, hadIn := cur.InboundEdgeIDs[fp]
+		_, hadOut := cur.OutboundEdgeIDs[fp]
+		_, hasOut := outgoing[fp]
+		dropIn := hadIn && p.InboundAllowed() && states[fp] != "granted"
+		dropOut := hadOut && !hasOut
+		if !dropIn && !dropOut {
+			continue
+		}
+		if dropIn {
+			p.AllowInbound = mesh.BoolPtr(false)
+			p.AllowTransit = mesh.BoolPtr(false)
+			p.AllowedScopes = []string{"none"}
+			h.meshNode.CloseInboundTunnelsFromPeer(p.ID)
+			h.meshNode.CloseActiveTransitsInvolvingPeer(p.ID)
+		}
+		if dropOut {
+			p.AllowOutbound = mesh.BoolPtr(false)
+			p.UpdatePublicPin = true
+			p.PublicPin, p.OutboundAuthState = "", ""
+			h.meshNode.PruneTunnelSessionsForTarget(p.ID)
+		}
+		if !p.OutboundAllowed() && !p.InboundAllowed() {
+			if err := h.removePeerInternal(p.ID); err != nil {
+				return changed, err
+			}
+		} else if _, err := h.persistVerifiedPeer(p); err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
 
 // A Hub approval can arrive from the account console before the local prompt is opened.
 func (h *Handler) acceptHubGrant(src hubPeerInfoDTO, local string) bool {
@@ -44,6 +95,7 @@ func (h *Handler) revokeLocalInbound(p mesh.PeerTrust, both bool) error {
 	fp := strings.ToLower(p.SPKIFingerprint)
 	remove := both || !p.OutboundAllowed()
 	p.AllowInbound = mesh.BoolPtr(false)
+	p.AllowTransit = mesh.BoolPtr(false)
 	p.AllowedScopes = []string{"none"}
 	_, _, err := h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
 		if !slices.Contains(s.RevokedInbound, fp) {
@@ -58,6 +110,7 @@ func (h *Handler) revokeLocalInbound(p mesh.PeerTrust, both bool) error {
 				delete(s.RoutePrefs, p.ID)
 			} else {
 				s.Peers[i].AllowInbound = p.AllowInbound
+				s.Peers[i].AllowTransit = p.AllowTransit
 				s.Peers[i].AllowedScopes = p.AllowedScopes
 			}
 			break
@@ -73,5 +126,6 @@ func (h *Handler) revokeLocalInbound(p mesh.PeerTrust, both bool) error {
 		return err
 	}
 	h.meshNode.CloseInboundTunnelsFromPeer(p.ID)
+	h.meshNode.CloseActiveTransitsInvolvingPeer(p.ID)
 	return nil
 }

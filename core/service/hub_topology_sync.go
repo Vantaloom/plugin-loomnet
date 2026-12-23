@@ -43,6 +43,10 @@ func (h *Handler) syncHub(ctx context.Context) {
 func (h *Handler) reconcileHubTopologyOnce(ctx context.Context) error {
 	h.hubReconcileMu.Lock()
 	defer h.hubReconcileMu.Unlock()
+	return h.reconcileHubTopologyLocked(ctx)
+}
+
+func (h *Handler) reconcileHubTopologyLocked(ctx context.Context) error {
 	rCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	signedIn, hubURL, err := h.hubSignedIn(rCtx)
@@ -170,13 +174,29 @@ func (h *Handler) reconcileHubTopologyOnce(ctx context.Context) error {
 	// Hub keeps an edge ID through updates and generates a new one on recreation.
 	// The delete and a new approval can both happen between two snapshots.
 	inboundIDs := make(map[string]string)
+	outboundIDs := make(map[string]string)
+	inboundState := make(map[string]string)
 	for _, edge := range topo.Edges {
 		if edge.ToMachineID == selfHubID {
 			currentEdges[edge.FromMachineID+"->"+selfHubID] = edge.AuthState
-			if fp := byHubID[edge.FromMachineID].SPKIFingerprint; fp != "" && edge.ID != "" {
-				inboundIDs[fp] = edge.ID
+			if fp := byHubID[edge.FromMachineID].SPKIFingerprint; len(fp) == 64 {
+				inboundState[fp] = edge.AuthState
+				inboundIDs[fp] = firstNonEmptyLoomStr(edge.ID, cur.InboundEdgeIDs[fp])
+			}
+		} else if edge.FromMachineID == selfHubID {
+			if fp := byHubID[edge.ToMachineID].SPKIFingerprint; len(fp) == 64 {
+				outboundIDs[fp] = edge.ID
 			}
 		}
+	}
+	// A peer may disappear along with its edge, or while the client is offline.
+	// Reconcile by the persisted fingerprint before replacing the edge index.
+	changed, err := h.dropExpiredHubAccess(cur, inboundState, inboundIDs, outboundIDs)
+	if err != nil {
+		return err
+	}
+	if changed {
+		cur, _ = h.store.Get()
 	}
 	ended := func(fp string) bool {
 		id := nextMap[fp]
@@ -191,17 +211,17 @@ func (h *Handler) reconcileHubTopologyOnce(ctx context.Context) error {
 			inboundIDs[fp] = old
 		}
 	}
-	if !maps.Equal(cur.InboundEdgeIDs, inboundIDs) || slices.ContainsFunc(cur.RevokedInbound, ended) {
+	if !maps.Equal(cur.InboundEdgeIDs, inboundIDs) || !maps.Equal(cur.OutboundEdgeIDs, outboundIDs) || slices.ContainsFunc(cur.RevokedInbound, ended) {
 		if _, _, err := h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
 			s.RevokedInbound = slices.DeleteFunc(s.RevokedInbound, ended)
 			s.InboundEdgeIDs = inboundIDs
+			s.OutboundEdgeIDs = outboundIDs
 			return s, nil
 		}); err != nil {
 			return err
 		}
 	}
 
-	changed := false
 	for _, edge := range topo.Edges {
 		edgeKey := edge.FromMachineID + "->" + edge.ToMachineID
 		if edge.ToMachineID == selfHubID {
@@ -463,7 +483,7 @@ func (h *Handler) pushInboundDecisionToHub(parentCtx context.Context, fromNodeID
 	selfHub, fromHub, ok := h.resolveHubIDForPeerWithSPKI(fromNodeID, fromSPKI)
 	if !ok {
 		if signedIn, _, _ := h.hubSignedIn(ctx); signedIn {
-			_ = h.reconcileHubTopologyOnce(ctx)
+			_ = h.reconcileHubTopologyLocked(ctx)
 			selfHub, fromHub, ok = h.resolveHubIDForPeerWithSPKI(fromNodeID, fromSPKI)
 		}
 	}

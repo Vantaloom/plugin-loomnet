@@ -42,6 +42,7 @@ func (s persistedLoomState) Clone() persistedLoomState {
 	cp.BlockedTransitIDs = slices.Clone(s.BlockedTransitIDs)
 	cp.RevokedInbound = slices.Clone(s.RevokedInbound)
 	cp.InboundEdgeIDs = maps.Clone(s.InboundEdgeIDs)
+	cp.OutboundEdgeIDs = maps.Clone(s.OutboundEdgeIDs)
 	return cp
 }
 
