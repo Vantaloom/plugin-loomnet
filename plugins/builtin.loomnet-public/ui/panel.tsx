@@ -7,13 +7,15 @@ import {
   type PublicConfig,
   type PublicControlResponse,
 } from "@vantaloom/contracts"
+import { Button } from "@vantaloom/ui/components/button"
+import { Input } from "@vantaloom/ui/components/input"
+import { NumberInput } from "@vantaloom/ui/components/number-input"
+import { OptionSelect } from "@vantaloom/ui/components/option-select"
+import { Switch } from "@vantaloom/ui/components/switch"
 import { useWorkbench } from "@vantaloom/workbench-kernel"
 import { SettingsCard, type LoomnetTransportPanelProps } from "../../../ui/transport-panels"
 import { useT } from "@vantaloom/plugin-sdk/shared/i18n"
 import { NS } from "./i18n"
-
-const control = "h-8 rounded-md border border-border bg-background px-2 text-body"
-const button = "h-8 rounded-md border border-border px-3 text-body hover:bg-muted disabled:opacity-50"
 
 export function LoomNetPublicPanel({ targetNodeId, onFleetChanged }: LoomnetTransportPanelProps) {
   const ctx = useWorkbench()
@@ -75,16 +77,17 @@ export function LoomNetPublicPanel({ targetNodeId, onFleetChanged }: LoomnetTran
   const numeric = (key: "port" | "publicPort" | "mbps" | "limit", max: number) => (
     <label className="flex flex-col gap-1.5">
       {t(key)}
-      <input
-        className={control}
-        type="number"
+      <NumberInput
+        value={cfg[key]}
         min={1}
         max={max}
-        value={cfg[key] || ""}
-        onChange={(e) => update({ [key]: Number(e.target.value) })}
+        disabled={busy}
+        onValueChange={(value) => update({ [key]: value })}
+        className="text-left"
       />
     </label>
   )
+  const invalid = [cfg.port, cfg.publicPort, cfg.limit, cfg.mbps].some(Number.isNaN)
   return (
     <div className="flex flex-col gap-4 text-body">
       {(issue || actionIssue) && (
@@ -96,53 +99,42 @@ export function LoomNetPublicPanel({ targetNodeId, onFleetChanged }: LoomnetTran
         title={t("state")}
         meta={status.published ? t("published") : status.listening ? t("listening") : t("client")}
       >
-        <fieldset disabled={busy} className="grid grid-cols-2 gap-4 p-4">
+        <div className="grid grid-cols-2 gap-4 p-4">
           <label className="col-span-2 flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={cfg.listen}
-              onChange={(e) => update({ listen: e.target.checked })}
-            />
+            <Switch checked={cfg.listen} disabled={busy} onCheckedChange={(listen) => update({ listen })} />
             {t("listen")}
           </label>
           <label className="flex min-w-0 flex-col gap-1.5">
             {t("bind")}
-            <select
-              className={control}
+            <OptionSelect
+              className="w-full"
               value={cfg.adapter + "/" + cfg.bind}
-              onChange={(e) => {
-                const selected = status.interfaces.find((a) => a.name + "/" + a.address === e.target.value)
+              placeholder={t("select")}
+              disabled={busy}
+              onValueChange={(value) => {
+                const selected = status.interfaces.find((a) => a.name + "/" + a.address === value)
                 if (selected) update({ bind: selected.address, adapter: selected.name })
               }}
-            >
-              <option value="/" disabled>
-                {t("select")}
-              </option>
-              {status.interfaces.map((a) => (
-                <option key={a.name + a.address} value={a.name + "/" + a.address} disabled={!a.online}>
-                  {a.name} · {a.address.includes(":") ? "IPv6" : "IPv4"} {a.address} ·{" "}
-                  {a.online ? t("online") : t("offline")}
-                </option>
-              ))}
-            </select>
+              options={status.interfaces.map((a) => ({
+                value: a.name + "/" + a.address,
+                label: `${a.name} · ${a.address.includes(":") ? "IPv6" : "IPv4"} ${a.address} · ${a.online ? t("online") : t("offline")}`,
+                disabled: !a.online,
+              }))}
+            />
           </label>
           <label className="flex flex-col gap-1.5">
             {t("host")}
-            <input
-              className={control}
+            <Input
               value={cfg.host}
               placeholder={t("auto")}
+              disabled={busy}
               onChange={(e) => update({ host: e.target.value })}
             />
           </label>
           {numeric("port", 65535)}
           {numeric("publicPort", 65535)}
           <label className="col-span-2 flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={cfg.relay}
-              onChange={(e) => update({ relay: e.target.checked })}
-            />
+            <Switch checked={cfg.relay} disabled={busy} onCheckedChange={(relay) => update({ relay })} />
             {t("relay")}
           </label>
           {numeric("limit", 256)}
@@ -152,15 +144,11 @@ export function LoomNetPublicPanel({ targetNodeId, onFleetChanged }: LoomnetTran
             {!status.devices.length && t("empty")}
             {status.devices.map((d) => (
               <label key={d.id} className="flex items-center gap-2">
-                <input
-                  type="checkbox"
+                <Switch
                   checked={cfg.allowed.includes(d.id)}
-                  onChange={(e) =>
-                    update({
-                      allowed: e.target.checked
-                        ? [...cfg.allowed, d.id]
-                        : cfg.allowed.filter((id) => id !== d.id),
-                    })
+                  disabled={busy}
+                  onCheckedChange={(on) =>
+                    update({ allowed: on ? [...cfg.allowed, d.id] : cfg.allowed.filter((id) => id !== d.id) })
                   }
                 />
                 {d.name}
@@ -169,27 +157,29 @@ export function LoomNetPublicPanel({ targetNodeId, onFleetChanged }: LoomnetTran
             ))}
           </div>
           <div className="col-span-2 flex flex-wrap gap-2">
-            <button className={button} disabled={!draft} onClick={() => void run("save")}>
+            <Button type="button" variant="outline" disabled={busy || !draft || invalid} onClick={() => void run("save")}>
               {status.published ? t("save") : t("saveNew")}
-            </button>
-            <button
-              className={button}
-              disabled={!!draft || !status.listening}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || !!draft || !status.listening}
               onClick={() => void run("test")}
             >
               {t("test")}
-            </button>
-            <button
-              className={button}
-              disabled={!!draft || !status.listening || !status.verified || status.published || !cfg.allowed.length}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || !!draft || !status.listening || !status.verified || status.published || !cfg.allowed.length}
               onClick={() => void run("publish")}
             >
               {t("publish")}
-            </button>
+            </Button>
             {status.published && (
-              <button className={button} onClick={() => void run("withdraw")}>
+              <Button type="button" variant="outline" disabled={busy} onClick={() => void run("withdraw")}>
                 {t("withdraw")}
-              </button>
+              </Button>
             )}
           </div>
           <div className="col-span-2 text-muted-foreground">
@@ -203,7 +193,7 @@ export function LoomNetPublicPanel({ targetNodeId, onFleetChanged }: LoomnetTran
                 ].join(" · ")
               : t("none")}
           </div>
-        </fieldset>
+        </div>
       </SettingsCard>
       <SettingsCard title={t("streams")} meta={t("total") + " " + status.totalBytes.toString() + " B"}>
         {status.streams.map((s) => (
@@ -212,9 +202,9 @@ export function LoomNetPublicPanel({ targetNodeId, onFleetChanged }: LoomnetTran
             <span>
               {s.rate.toString()} B/s · {s.bytes.toString()} B
             </span>
-            <button disabled={busy} className={button} onClick={() => void run("disconnect", s.id)}>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void run("disconnect", s.id)}>
               {t("disconnect")}
-            </button>
+            </Button>
           </div>
         ))}
       </SettingsCard>
