@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"vantaloom.dev/plugins/loomnet/core/mesh"
+	"vantaloom.dev/plugins/loomnet/reason"
 	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1/loomnetv1connect"
 	"vantaloom.dev/sdk/go/config"
 	"vantaloom.dev/sdk/go/loomwire"
@@ -470,7 +472,7 @@ func (h *Handler) WrapMux(connectMux http.Handler) http.Handler {
 			if err != nil {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = fmt.Fprintf(w, `{"code":"unavailable","message":%q}`, err.Error())
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": "unavailable", "message": reason.Plain(err)})
 				return
 			}
 			transport.ForwardResponse(w, resp)

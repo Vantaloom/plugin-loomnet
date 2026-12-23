@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"vantaloom.dev/plugins/loomnet/delivery"
+	"vantaloom.dev/plugins/loomnet/reason"
 	common "vantaloom.dev/proto/gen/vantaloom/common/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 )
@@ -304,7 +306,11 @@ func (h *handler) send(ctx context.Context, peer string, qos common.QosTier, req
 	for _, route := range choices {
 		stream, err := h.open(ctx, route)
 		if err != nil {
-			last = err
+			code := reason.PublicPortClosed
+			if route.Via != "" {
+				code = reason.RelayHandshake
+			}
+			last = delivery.NotSent(reason.Or(code, err))
 			continue
 		}
 		resp, err := loomwire.RoundTripOverStream(ctx, h.traffic.WrapStream(peer, stream), h.pacer, qos, req)
@@ -317,5 +323,5 @@ func (h *handler) send(ctx context.Context, peer string, qos common.QosTier, req
 	if last != nil {
 		return nil, last
 	}
-	return nil, errors.New("公网路径不可用，请检查授权、跳板和 Hub 连接")
+	return nil, delivery.NotSent(errors.New("公网路径不可用"))
 }

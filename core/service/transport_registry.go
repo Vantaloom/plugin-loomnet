@@ -11,6 +11,8 @@ import (
 	"connectrpc.com/connect"
 
 	"vantaloom.dev/plugins/loomnet/core/mesh"
+	"vantaloom.dev/plugins/loomnet/delivery"
+	"vantaloom.dev/plugins/loomnet/reason"
 	commonv1 "vantaloom.dev/proto/gen/vantaloom/common/v1"
 	kernelv1 "vantaloom.dev/proto/gen/vantaloom/kernel/v1"
 	"vantaloom.dev/proto/gen/vantaloom/kernel/v1/kernelv1connect"
@@ -352,85 +354,75 @@ func (h *Handler) dispatchRoundTrip(ctx context.Context, targetID string, qos co
 	allMulti := h.computeCurrentMultiHopMap(cur)
 	ranked, _ := h.buildRoutesForPeer(cur.NodeID, cur.SelfName, targetID, targetName, targetSPKI, targetEndpoints, false, allMulti[targetID], nowMs, pin)
 
-	// Can only retry across multiple routes when `req.Body` hasn't been consumed (empty body or `GetBody != nil`).
-	canRetryBody := (req.Method == "GET" || req.Method == "HEAD") && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
 	if pin != "" && (len(ranked) == 0 || !ranked[0].Reachable) {
-		return nil, fmt.Errorf("指定公网跳板 %s 不可用", pin)
+		return nil, reason.New(reason.RelayUnavailable, pin)
 	}
 
-	var triedAny bool
+	var body *delivery.Body
+	if req.Body != nil && req.Body != http.NoBody {
+		body = delivery.NewBody(req.Body)
+		defer body.Done()
+	}
+	attempt := func(routeID string) (*http.Response, error) {
+		sent := req
+		if body != nil {
+			sent = req.Clone(ctx)
+			sent.Body = body.Open()
+		}
+		t0 := time.Now()
+		resp, err := h.roundTripVia(ctx, routeID, targetID, targetSPKI, qos, sent)
+		durMs := max(uint64(1), uint64(time.Since(t0).Milliseconds()))
+		if err == nil {
+			h.routeBook.RecordSample(targetID, routeID, true, uint32(durMs), 0, durMs, time.Now().UnixMilli())
+		} else if ctx.Err() == nil {
+			h.routeBook.RecordSample(targetID, routeID, false, 0, 0, durMs, time.Now().UnixMilli())
+		}
+		return resp, err
+	}
+
 	var lastErr error
 	for idx, r := range ranked {
 		if !r.GetReachable() && idx > 0 {
 			continue
 		}
-		if triedAny && !canRetryBody {
-			break
-		}
-		attemptReq := req
-		if triedAny && req.GetBody != nil {
-			freshBody, bErr := req.GetBody()
-			if bErr != nil {
-				break
-			}
-			cloned := req.Clone(ctx)
-			cloned.Body = freshBody
-			attemptReq = cloned
-		}
-		triedAny = true
-		t0 := time.Now()
-		var resp *http.Response
-		var err error
-
-		switch {
-		case strings.HasPrefix(r.GetRouteId(), loomwire.RoutePrefViaPfx):
-			hopID := strings.TrimPrefix(r.GetRouteId(), loomwire.RoutePrefViaPfx)
-			if targetSPKI == "" {
-				err = fmt.Errorf("missing verified SPKI for multi-hop peer %s", targetID)
-			} else {
-				resp, err = h.meshNode.RoundTripViaTunnel(ctx, targetID, targetSPKI, hopID, qos, attemptReq)
-			}
-		case r.GetRouteId() == "direct":
-			resp, err = h.meshNode.RoundTripPeer(ctx, targetID, qos, attemptReq)
-		default:
-			if h.kernelURL == "" {
-				err = node.ErrNodeOffline
-			} else {
-				resp, err = loomwire.ForwardRoundTripViaTransportPlugin(
-					ctx,
-					h.transportCapHTTPClient(r.GetRouteId()),
-					h.kernelURL,
-					targetID,
-					qos,
-					attemptReq,
-				)
-			}
-		}
-
-		durMs := max(uint64(1), uint64(time.Since(t0).Milliseconds()))
-		if err == nil && resp != nil {
-			h.routeBook.RecordSample(targetID, r.GetRouteId(), true, uint32(durMs), 0, durMs, time.Now().UnixMilli())
+		resp, err := attempt(r.GetRouteId())
+		if err == nil {
 			return resp, nil
 		}
-		if ctx.Err() == nil {
-			h.routeBook.RecordSample(targetID, r.GetRouteId(), false, 0, 0, durMs, time.Now().UnixMilli())
-		}
 		lastErr = err
+		// 送出去过的写操作可能已经执行，换线重放会执行两次。
+		safe := delivery.IsNotSent(err) || req.Method == http.MethodGet || req.Method == http.MethodHead
+		if !safe || ctx.Err() != nil || body != nil && !body.Replayable() {
+			return nil, err
+		}
 	}
 
 	// Final direct dial attempt if peer has static endpoints that weren't marked live yet.
-	if !triedAny && peer != nil && len(peer.Endpoints) > 0 {
-		t0 := time.Now()
-		resp, err := h.meshNode.RoundTripPeer(ctx, targetID, qos, req)
-		durMs := max(uint64(1), uint64(time.Since(t0).Milliseconds()))
-		if err == nil {
-			h.routeBook.RecordSample(targetID, "direct", true, uint32(durMs), 0, durMs, time.Now().UnixMilli())
-			return resp, nil
-		}
-		lastErr = err
+	if lastErr == nil && peer != nil && len(peer.Endpoints) > 0 {
+		return attempt("direct")
 	}
 	if lastErr != nil {
 		return nil, lastErr
 	}
 	return nil, node.ErrNodeOffline
+}
+
+func (h *Handler) roundTripVia(ctx context.Context, routeID, targetID, targetSPKI string, qos commonv1.QosTier, req *http.Request) (*http.Response, error) {
+	if hopID, viaHop := strings.CutPrefix(routeID, loomwire.RoutePrefViaPfx); viaHop {
+		if targetSPKI == "" {
+			return nil, delivery.NotSent(fmt.Errorf("missing verified SPKI for multi-hop peer %s", targetID))
+		}
+		return h.meshNode.RoundTripViaTunnel(ctx, targetID, targetSPKI, hopID, qos, req)
+	}
+	if routeID == "direct" {
+		return h.meshNode.RoundTripPeer(ctx, targetID, qos, req)
+	}
+	if h.kernelURL == "" {
+		return nil, delivery.NotSent(node.ErrNodeOffline)
+	}
+	resp, err := loomwire.ForwardRoundTripViaTransportPlugin(ctx, h.transportCapHTTPClient(routeID), h.kernelURL, targetID, qos, req)
+	if err != nil {
+		return nil, err
+	}
+	return delivery.FromPlugin(resp)
 }

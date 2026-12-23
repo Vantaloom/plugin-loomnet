@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"vantaloom.dev/plugins/loomnet/delivery"
 	v1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 	"vantaloom.dev/sdk/go/transport"
@@ -26,7 +27,7 @@ func (h *handler) roundTrip(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", 403)
 		return
 	}
-	loomwire.ServeInternalTransportRoundTrip(w, r, h.send)
+	loomwire.ServeInternalTransportRoundTrip(w, r, delivery.Report(w, h.send))
 }
 
 func (h *handler) setTrust(peers []*v1.TrustedPeerRecord) {

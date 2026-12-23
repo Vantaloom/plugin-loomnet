@@ -13,6 +13,7 @@ import (
 
 	"github.com/hashicorp/yamux"
 
+	"vantaloom.dev/plugins/loomnet/delivery"
 	commonv1 "vantaloom.dev/proto/gen/vantaloom/common/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 )
@@ -450,7 +451,7 @@ func (m *MeshNode) RoundTripViaTunnel(
 	sess, err := m.ensureTunnelSession(ctx, targetID, targetSPKI, firstHopID)
 	if err != nil {
 		m.meshTraffic.RecordError(targetID)
-		return nil, err
+		return nil, delivery.NotSent(err)
 	}
 	yst, err := sess.OpenStream()
 	if err != nil {
@@ -462,7 +463,7 @@ func (m *MeshNode) RoundTripViaTunnel(
 		}
 		m.tunnelMu.Unlock()
 		_ = sess.Close()
-		return nil, err
+		return nil, delivery.NotSent(err)
 	}
 	return loomwire.RoundTripOverStream(ctx, m.meshTraffic.WrapStream(targetID, loomwire.WrapStream(yst)), m.pacer, qos, req)
 }

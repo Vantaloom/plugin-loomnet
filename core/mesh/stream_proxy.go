@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"vantaloom.dev/plugins/loomnet/delivery"
 	commonv1 "vantaloom.dev/proto/gen/vantaloom/common/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 )
@@ -166,7 +167,7 @@ func (m *MeshNode) RoundTripPeer(ctx context.Context, peerID string, qos commonv
 	conn, err := m.ensurePeerConnForQos(ctx, peerID, urgent)
 	if err != nil {
 		m.directTraffic.RecordError(peerID)
-		return nil, err
+		return nil, delivery.NotSent(err)
 	}
 	st, err := conn.OpenStreamSync(ctx)
 	if err != nil {
@@ -180,7 +181,7 @@ func (m *MeshNode) RoundTripPeer(ctx context.Context, peerID string, qos commonv
 			delete(m.peerConns, peerID)
 		}
 		m.connMu.Unlock()
-		return nil, err
+		return nil, delivery.NotSent(err)
 	}
 	return loomwire.RoundTripOverStream(ctx, m.directTraffic.WrapStream(peerID, &quicStreamAdapter{Stream: st}), m.pacer, qos, req)
 }

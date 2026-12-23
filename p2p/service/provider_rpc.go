@@ -13,8 +13,8 @@ import (
 
 	"connectrpc.com/connect"
 
+	"vantaloom.dev/plugins/loomnet/delivery"
 	"vantaloom.dev/plugins/loomnet/p2p/p2p"
-	commonv1 "vantaloom.dev/proto/gen/vantaloom/common/v1"
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 	"vantaloom.dev/sdk/go/transport"
@@ -244,9 +244,7 @@ func (h *Handler) WrapMux(connectMux http.Handler) http.Handler {
 				http.Error(w, "forbidden transport caller", http.StatusForbidden)
 				return
 			}
-			loomwire.ServeInternalTransportRoundTrip(w, r, func(ctx context.Context, peerID string, qos commonv1.QosTier, req *http.Request) (*http.Response, error) {
-				return h.engine.RoundTripPeer(ctx, peerID, qos, req)
-			})
+			loomwire.ServeInternalTransportRoundTrip(w, r, delivery.Report(w, h.engine.RoundTripPeer))
 			return
 		case loomwire.InternalTransportStreamPath:
 			if !h.requireCoordinatorCaller(r) {

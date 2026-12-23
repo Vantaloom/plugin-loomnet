@@ -11,6 +11,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"vantaloom.dev/plugins/loomnet/delivery"
 	commonv1 "vantaloom.dev/proto/gen/vantaloom/common/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 	"vantaloom.dev/sdk/go/node"
@@ -20,17 +21,17 @@ func (e *Engine) RoundTripPeer(ctx context.Context, peerID string, qos commonv1.
 	peer, ok := e.TrustedPeerByID(peerID)
 	if !ok || !peer.OutboundAllowed() {
 		e.traffic.RecordError(peerID)
-		return nil, errors.New("p2p: outbound directional access not authorized")
+		return nil, delivery.NotSent(errors.New("p2p: outbound directional access not authorized"))
 	}
 	conn, _ := e.ActiveConn(peerID)
 	if conn == nil {
 		e.traffic.RecordError(peerID)
-		return nil, node.ErrNodeOffline
+		return nil, delivery.NotSent(node.ErrNodeOffline)
 	}
 	st, err := conn.OpenStreamSync(ctx)
 	if err != nil {
 		e.traffic.RecordError(peerID)
-		return nil, err
+		return nil, delivery.NotSent(err)
 	}
 	return loomwire.RoundTripOverStream(ctx, e.traffic.WrapStream(peerID, &p2pStreamAdapter{Stream: st}), e.pacer, qos, req)
 }
