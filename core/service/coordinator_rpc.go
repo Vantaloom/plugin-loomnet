@@ -223,17 +223,15 @@ func (h *Handler) RelayP2PSignalingOverMesh(
 	targetID := strings.TrimSpace(req.Msg.GetTargetNodeId())
 	cur, _ := h.store.Get()
 
-	// Case 1: Arrived at destination machine `C` (from remote peer `A` over `loomnet` mTLS) -> deliver to local `loomnet.transport.p2p`!
-	if targetID == "" || node.IsLocal(targetID, cur.NodeID) {
-		originNode := strings.TrimSpace(req.Header().Get(node.HeaderOriginNode))
+	// 别的电脑送来的邀请只交给本机的打洞插件，不再往外转。它按 Hub 的设备 ID 称呼本机，
+	// 和本机自己的节点 ID 不是一回事，所以不比对 ID：是不是给本机的，打洞插件按邀请里的公钥核对。
+	originNode := strings.TrimSpace(req.Header().Get(node.HeaderOriginNode))
+	if originNode != "" || targetID == "" || node.IsLocal(targetID, cur.NodeID) {
 		callerPlugin := strings.TrimSpace(req.Header().Get(transport.CallerPluginHeader))
 		if originNode == "" && !isAllowedTransportCaller(callerPlugin) {
 			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("p2p mesh signaling requires authenticated peer or local p2p transport"))
 		}
 		if originNode != "" {
-			if strings.TrimSpace(req.Msg.GetSenderNodeId()) == "" || req.Msg.GetSenderNodeId() != originNode {
-				return nil, connect.NewError(connect.CodePermissionDenied, errors.New("p2p signaling sender_node_id mismatch with authenticated origin"))
-			}
 			originSPKI, ok := h.meshNode.VerifiedSPKIForNode(originNode)
 			if !ok || !strings.EqualFold(strings.TrimSpace(req.Msg.GetSenderSpki()), originSPKI) {
 				return nil, connect.NewError(connect.CodePermissionDenied, errors.New("p2p signaling sender_spki mismatch with verified peer identity"))

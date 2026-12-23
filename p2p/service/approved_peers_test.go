@@ -79,6 +79,28 @@ func TestOnlyApprovedDevicesGetAnAnswer(t *testing.T) {
 	}
 }
 
+func TestWhenAnApprovedLinkIsPunched(t *testing.T) {
+	const granted, pending = loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_GRANTED, loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_PENDING
+	const public, mesh = loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_PUBLIC, loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_MESH
+	for _, c := range []struct {
+		name       string
+		edge       *loomnetv1.LoomDirectionalEdge
+		preference string
+		want       bool
+	}{
+		{"没有批准", &loomnetv1.LoomDirectionalEdge{AuthState: pending}, loomwire.RoutePrefP2P, false},
+		{"没连上", &loomnetv1.LoomDirectionalEdge{AuthState: granted}, "auto", true},
+		{"经公网直达", &loomnetv1.LoomDirectionalEdge{AuthState: granted, Connected: true, Transport: public}, "auto", false},
+		{"经公网直达，但指定了直接打洞", &loomnetv1.LoomDirectionalEdge{AuthState: granted, Connected: true, Transport: public}, loomwire.RoutePrefP2P, true},
+		{"经别的电脑中转", &loomnetv1.LoomDirectionalEdge{AuthState: granted, Connected: true, Transport: public, ViaHopNodeIds: []string{"c"}}, "auto", true},
+		{"经互联网络转发", &loomnetv1.LoomDirectionalEdge{AuthState: granted, Connected: true, Transport: mesh}, "auto", true},
+	} {
+		if got := wantsPunch(c.edge, c.preference); got != c.want {
+			t.Errorf("%s：得到 %v", c.name, got)
+		}
+	}
+}
+
 func TestPunchProblem(t *testing.T) {
 	const (
 		blocked  = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_UDP_BLOCKED

@@ -16,6 +16,7 @@ import (
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1/loomnetv1connect"
 	loomnetp2pv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet_p2p/v1"
+	"vantaloom.dev/sdk/go/loomwire"
 	"vantaloom.dev/sdk/go/transport"
 )
 
@@ -48,14 +49,14 @@ func (h *Handler) connectApprovedPeers(ctx context.Context) {
 		return // 核心插件还没有起来，下一轮再看
 	}
 	network := h.engine.CachedNAT().GetMappedIpv4()
+	preference := map[string]string{}
+	for _, m := range res.Msg.GetSnapshot().GetMachines() {
+		preference[m.GetId()] = m.GetRoutePreference()
+	}
 	wanted := map[string]bool{}
 	for _, edge := range res.Msg.GetSnapshot().GetOutboundEdges() {
 		id := edge.GetToNodeId()
-		if edge.GetAuthState() != loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_GRANTED {
-			continue
-		}
-		direct := edge.GetConnected() && len(edge.GetViaHopNodeIds()) == 0 && edge.GetTransport() != loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_MESH
-		if conn, _ := h.engine.ActiveConn(id); direct || conn != nil {
+		if conn, _ := h.engine.ActiveConn(id); conn != nil || !wantsPunch(edge, preference[id]) {
 			continue
 		}
 		wanted[id] = true
@@ -83,6 +84,15 @@ func (h *Handler) connectApprovedPeers(ctx context.Context) {
 		}
 	}
 	h.mu.Unlock()
+}
+
+// wantsPunch 说这条连线要不要打洞：有别的直达线路就不用，除非用户指定了走直接打洞。
+func wantsPunch(edge *loomnetv1.LoomDirectionalEdge, preference string) bool {
+	if edge.GetAuthState() != loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_GRANTED {
+		return false
+	}
+	direct := edge.GetConnected() && len(edge.GetViaHopNodeIds()) == 0 && edge.GetTransport() != loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_MESH
+	return !direct || preference == loomwire.RoutePrefP2P
 }
 
 // connectPeer 打一次洞并记下结果。
