@@ -14,16 +14,20 @@ import { cn } from "@vantaloom/ui/lib/utils"
 import { SETTINGS_DIALOG_IDS, SETTINGS_EVENTS } from "@vantaloom/plugin-sdk/plugins/settings/extension-points"
 import { Hint } from "@vantaloom/plugin-sdk/shared/hint"
 import { useT } from "@vantaloom/plugin-sdk/shared/i18n"
+import { parseReason, problemText } from "../../../ui/reason"
 import { LOOMNET_SETTINGS_PAGE } from "../../../ui/transport-panels"
 import { MENU_CONTENT_CLASS } from "@vantaloom/plugin-sdk/shared/menu"
 
 import {
   type LoomnetService,
   machineDotClass,
+  mapProtoTransport,
   useLoomnet,
   useLoomnetValue,
 } from "./api"
+import { linkedFrom } from "./device-state"
 import { NS } from "./i18n"
+import { transportText } from "./transport-text"
 import {
   formatTrafficBytes,
   formatTrafficRate,
@@ -35,13 +39,25 @@ const selectMachines = (service: LoomnetService) => service.machines()
 const selectHub = (service: LoomnetService) => service.hub()
 const selectFleetTraffic = (service: LoomnetService) => service.fleetTraffic()
 const selectLive = (service: LoomnetService) => service.live()
+const selectInbound = (service: LoomnetService) => service.snapshot()?.inboundEdges
 const NO_MACHINES: never[] = []
 
 export function DeviceConnectionsButton() {
   const _t = useT(NS)
   const ctx = useWorkbench()
   const svc = useLoomnet()
-  const machines = useLoomnetValue(selectMachines, NO_MACHINES)
+  const known = useLoomnetValue(selectMachines, NO_MACHINES)
+  const inbound = useLoomnetValue(selectInbound, undefined)
+  const machines = React.useMemo(
+    () =>
+      known.map((machine) => {
+        const link = linkedFrom(machine, inbound ?? [])
+        return link
+          ? { ...machine, online: true, transport: mapProtoTransport(link.transport), latencyMs: link.rttMs || undefined }
+          : machine
+      }),
+    [known, inbound]
+  )
   const hub = useLoomnetValue(selectHub, null)
   const fleetTraffic = useLoomnetValue(selectFleetTraffic, null)
   const live = useLoomnetValue(selectLive, false)
@@ -69,16 +85,12 @@ export function DeviceConnectionsButton() {
     ? { alert: false, text: _t("status.offlineSnapshot") }
     : !hub.overlay
       ? { alert: true, text: _t("status.overlayOff") }
-      : !hub.loggedIn
-        ? { alert: false, text: _t("status.notSignedIn") }
-        : !hub.connected
-          ? {
-              alert: true,
-              text: hub.lastError
-                ? _t("status.hubUnreachableDetail", { error: hub.lastError })
-                : _t("status.hubUnreachable"),
-            }
-          : null
+      : !hub.connected
+        ? {
+            alert: Boolean(hub.lastError) && parseReason(hub.lastError)?.code !== "signed-out",
+            text: hub.lastError ? problemText(hub.lastError) : _t("check.hubConnecting"),
+          }
+        : null
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -169,7 +181,7 @@ export function DeviceConnectionsButton() {
                     <span className="min-w-0 flex-1 truncate text-foreground">{row.name}</span>
                     <span className="flex shrink-0 items-center gap-1.5 text-label text-muted-foreground">
                       <span aria-hidden className={cn("size-1.5 rounded-full", machineDotClass(row))} />
-                      <span>{row.statusText}</span>
+                      <span>{transportText(_t, row.online ? row.transport : "offline", row.activePathNames)}</span>
                       {row.latencyMs !== undefined ? (
                         <span className="tabular-nums">{row.latencyMs}ms</span>
                       ) : null}

@@ -20,6 +20,7 @@ import { cn } from "@vantaloom/ui/lib/utils"
 import { Hint } from "@vantaloom/plugin-sdk/shared/hint"
 import { useT } from "@vantaloom/plugin-sdk/shared/i18n"
 
+import { problemText } from "../../../ui/reason"
 import { useLoomnet, useLoomnetValue } from "./api"
 import { NS } from "./i18n"
 import { formatTrafficRate, toSafeNumber } from "./traffic-format"
@@ -61,7 +62,7 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
       setSpkiInput("")
       toast.success(_t("dir.reqSentToast"))
     } catch (err) {
-      toast.error(_t("toast.error", { error: err instanceof Error ? err.message : String(err) }))
+      toast.error(_t("toast.error", { error: problemText(err instanceof Error ? err.message : String(err)) }))
     } finally {
       setRequesting(false)
     }
@@ -77,7 +78,7 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
       await svc.revokeDirectionalAccess(peerId, direction, transitId, targetNodeId)
       toast.success(_t("dir.revokedToast"))
     } catch (err) {
-      toast.error(_t("toast.error", { error: err instanceof Error ? err.message : String(err) }))
+      toast.error(_t("toast.error", { error: problemText(err instanceof Error ? err.message : String(err)) }))
     }
   }
 
@@ -149,7 +150,7 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {edge.lastError ? (
-            <Hint label={edge.lastError} side="top">
+            <Hint label={problemText(edge.lastError)} side="top">
               <span>{renderEdgeBadge(edge)}</span>
             </Hint>
           ) : (

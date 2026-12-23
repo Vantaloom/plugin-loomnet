@@ -1,0 +1,50 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { parseReason, problemText } from "../../../ui/reason"
+import { deviceState, linkedFrom } from "./device-state"
+
+const offline = { online: false, isolated: false }
+const down = (lastError: string) => ({ connected: false, lastError })
+
+test("没有原因就是还在试，有原因就照原因说", () => {
+  assert.equal(deviceState(offline, down(""), undefined).kind, "connecting")
+  assert.equal(deviceState(offline, down("[auth-pending] 等待对方批准"), undefined).kind, "waiting")
+  const failed = deviceState(offline, down("[public-port-closed] 对方的入口没有回应：i/o timeout"), undefined)
+  assert.ok(failed.kind === "failed")
+  assert.equal(failed.why.detail, "i/o timeout")
+})
+
+test("对方能连过来，不等于本机能连过去", () => {
+  const online = { online: true, isolated: false }
+  const inbound = { connected: true, lastError: "" }
+  assert.equal(deviceState(online, down("[auth-pending] 等待对方批准"), inbound).kind, "waiting")
+  assert.equal(deviceState(online, undefined, inbound).kind, "connected")
+  assert.equal(deviceState(online, undefined, undefined).kind, "connected")
+})
+
+test("隔离的电脑不显示连接失败", () => {
+  assert.equal(deviceState({ online: false, isolated: true }, down("[auth-denied] 对方没有同意"), undefined).kind, "isolated")
+})
+
+test("原因按语言和参数显示", () => {
+  const busy = "[port-in-use?owner=nginx.exe&port=443&suggest=8443] 入口的端口被别的程序占用：bind"
+  assert.equal(problemText(busy, "zh"), "443 端口被 nginx.exe 占用")
+  assert.equal(problemText(busy, "en"), "Port 443 is used by nginx.exe")
+  assert.equal(problemText("[port-in-use?port=443] 入口的端口被别的程序占用", "zh"), "443 端口被别的程序占用")
+  assert.equal(problemText("[udp-blocked?side=other] 这个网络挡住了直接打洞", "zh"), "对方的网络挡住了直接打洞")
+  assert.equal(problemText("[udp-blocked?side=this] 这个网络挡住了直接打洞", "zh"), "这个网络挡住了直接打洞")
+})
+
+test("不认识的编号显示后端的原话，没有编号的照原样", () => {
+  assert.equal(problemText("[brand-new] 新原因：细节", "en"), "新原因：细节")
+  assert.equal(problemText("connection reset", "zh"), "connection reset")
+  assert.equal(parseReason(""), null)
+})
+
+test("只有对方连过来的线，也算连着", () => {
+  const edges = [{ fromNodeId: "a", connected: true }, { fromNodeId: "b", connected: false }]
+  assert.equal(linkedFrom({ id: "a", online: false }, edges), edges[0])
+  assert.equal(linkedFrom({ id: "b", online: false }, edges), undefined)
+  assert.equal(linkedFrom({ id: "a", online: true }, edges), undefined)
+})

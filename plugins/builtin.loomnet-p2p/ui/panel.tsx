@@ -19,14 +19,14 @@ import { useWorkbench } from "@vantaloom/workbench-kernel"
 import { toast } from "@vantaloom/ui/components/sonner"
 import { cn } from "@vantaloom/ui/lib/utils"
 
-import { SettingsCard, type LoomnetTransportPanelProps } from "../../../ui/transport-panels"
-import { Hint } from "@vantaloom/plugin-sdk/shared/hint"
+import { problemText } from "../../../ui/reason"
+import { SettingsCard, StatusTag, type LoomnetTransportPanelProps } from "../../../ui/transport-panels"
 import { useT } from "@vantaloom/plugin-sdk/shared/i18n"
 
 import { NS } from "./i18n"
 import { P2pAdvancedSection } from "./p2p-advanced-section"
 import { P2pPairingSteps } from "./p2p-pairing-steps"
-
+import { punchOutlook } from "./punch-outlook"
 
 export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTransportPanelProps) {
   const _t = useT(NS)
@@ -62,6 +62,10 @@ export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
     [cleanNode]
   )
 
+  const reportErr = React.useCallback((err: unknown) => {
+    toast.error(_t("toast.error", { error: problemText(err instanceof Error ? err.message : String(err)) }))
+  }, [_t])
+
   const pull = React.useCallback(async () => {
     try {
       const res = await rpc().getP2pSnapshot(
@@ -71,18 +75,14 @@ export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
         { headers }
       )
       if (res.snapshot) setSnap(res.snapshot)
-    } catch {
-      // Plugin starting up
+    } catch (err) {
+      reportErr(err)
     }
-  }, [cleanNode, headers, rpc])
+  }, [cleanNode, headers, reportErr, rpc])
 
   React.useEffect(() => {
     void pull()
   }, [pull])
-
-  const reportErr = (err: unknown) => {
-    toast.error(_t("toast.error", { error: err instanceof Error ? err.message : String(err) }))
-  }
 
   const handleProbeNat = async () => {
     setProbing(true)
@@ -205,49 +205,14 @@ export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
   const nat = snap?.natProfile
   const mappedEndpoint =
     nat?.mappedIpv4 && nat.mappedPort > 0 ? `${nat.mappedIpv4}:${nat.mappedPort}` : "—"
-  const natBehavior = nat?.behavior ?? NatBehaviorClass.UNSPECIFIED
-  const isProbingNat = !nat?.behaviorLabel || natBehavior === NatBehaviorClass.UNSPECIFIED
-  const isBlockedNat = natBehavior === NatBehaviorClass.UDP_BLOCKED
-  const isHardNat = natBehavior === NatBehaviorClass.HARD_SYMMETRIC
-  const natBadgeText = isProbingNat
-    ? _t("nat.badgeProbing")
-    : isBlockedNat
-      ? _t("nat.badgeBlocked")
-      : isHardNat
-        ? _t("nat.badgeHard")
-        : _t("nat.badgeEasy")
-  const natBadgeTone = isProbingNat
-    ? "bg-muted text-muted-foreground"
-    : isBlockedNat || isHardNat
-      ? "bg-warning/10 text-warning-ink"
-      : "bg-success/10 text-success-ink"
-  const natDotTone = isProbingNat
-    ? "bg-muted-foreground/60"
-    : isBlockedNat || isHardNat
-      ? "bg-warning"
-      : "bg-success"
-  const natHintText = _t("nat.hintDetail", {
-    label: nat?.behaviorLabel || "—",
-    endpoint: mappedEndpoint,
-    ipv6: nat?.ipv6GuaAvailable ? _t("nat.ipv6Yes") : _t("nat.ipv6No"),
-  })
+  const outlook = punchOutlook(snap?.config?.enabled ?? true, nat?.behavior ?? NatBehaviorClass.UNSPECIFIED)
 
   return (
     <div className="flex flex-col gap-4">
       <SettingsCard
         title={_t("wizard.title")}
         meta={
-          <Hint label={natHintText} side="top">
-            <span
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-caption",
-                natBadgeTone
-              )}
-            >
-              <span className={cn("size-1.5 rounded-full", natDotTone)} />
-              {natBadgeText}
-            </span>
-          </Hint>
+          <StatusTag tone={outlook.tone}>{_t(`outlook.${outlook.kind}`)}</StatusTag>
         }
         action={
           <div className="inline-flex items-center rounded-lg border border-border bg-muted/50 p-0.5">
