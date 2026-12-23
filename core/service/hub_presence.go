@@ -3,6 +3,8 @@ package service
 import (
 	"slices"
 	"strings"
+
+	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 )
 
 // hubGrant 是 Hub 上批准过的一条连线，两端都是 Hub 的设备 ID。
@@ -13,8 +15,17 @@ func (g hubGrant) key() string { return g.from + "->" + g.to }
 // hubPresence 是一台设备在不在：自己连着 Hub，或者经别的电脑转达。
 type hubPresence struct{ connected, via bool }
 
-func topologyFacts(topo hubTopologyResponseDTO, byHubID map[string]hubPeerInfoDTO) (presence map[string]hubPresence, grants []hubGrant, reported map[string]string) {
-	presence, reported = map[string]hubPresence{}, map[string]string{}
+// hubReport 是发起连接的一端报给 Hub 的连线情况。经公网入口连进来的只能由它来说：
+// 那条线本机不能反过来用，不算本机的线路。
+type hubReport struct {
+	connected bool
+	transport loomnetv1.LoomTransportKind
+	rtt       uint32
+	problem   string
+}
+
+func topologyFacts(topo hubTopologyResponseDTO, byHubID map[string]hubPeerInfoDTO) (presence map[string]hubPresence, grants []hubGrant, reported map[string]hubReport) {
+	presence, reported = map[string]hubPresence{}, map[string]hubReport{}
 	for _, m := range byHubID {
 		if m.SPKIFingerprint != "" {
 			presence[m.SPKIFingerprint] = hubPresence{m.HubConnected, m.HubViaMachineID != ""}
@@ -25,9 +36,7 @@ func topologyFacts(topo hubTopologyResponseDTO, byHubID map[string]hubPeerInfoDT
 		if e.AuthState == "granted" {
 			grants = append(grants, g)
 		}
-		if !e.Connected && e.LastError != "" {
-			reported[g.key()] = e.LastError
-		}
+		reported[g.key()] = hubReport{e.Connected, transportKind(e.Transport), uint32(max(0, e.RTTMs)), e.LastError}
 	}
 	return presence, grants, reported
 }

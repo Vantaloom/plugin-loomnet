@@ -95,13 +95,51 @@ func TestInboundProblemComesFromTheOtherSide(t *testing.T) {
 	peer := mesh.PeerTrust{ID: "peer", SPKIFingerprint: fingerprint("b")}
 	h.hubNodeToMachineID[peer.SPKIFingerprint] = "m2"
 	h.hubPresence = map[string]hubPresence{peer.SPKIFingerprint: {via: true}}
-	h.hubReported = map[string]string{"m2->m1": reason.New(reason.UDPBlocked, "").Error()}
-	if why := reason.Parse(h.inboundProblem(peer, "m1")); why == nil || why.Code != reason.UDPBlocked {
+	h.hubReported = map[string]hubReport{"m2->m1": {problem: reason.New(reason.UDPBlocked, "").With("side", "this").Error()}}
+	if why := reason.Parse(h.inboundProblem(peer, "m1")); why == nil || why.Code != reason.UDPBlocked || why.Params.Get("side") != "other" {
 		t.Fatal(why)
+	}
+	h.hubReported = map[string]hubReport{"m2->m1": {problem: reason.New(reason.TargetOffline, "").Error()}}
+	if got := h.inboundProblem(peer, "m1"); got != "" {
+		t.Fatalf("this computer is on the Hub and still counts as offline: %s", got)
 	}
 	h.hubPresence[peer.SPKIFingerprint] = hubPresence{}
 	if why := reason.Parse(h.inboundProblem(peer, "m1")); why == nil || why.Code != reason.SourceOffline {
 		t.Fatal(why)
+	}
+}
+
+// 经公网入口连进来的那条线本机不能反过来用，但界面要说已经连上。
+func TestInboundLinkShowsWhatTheOtherSideReports(t *testing.T) {
+	h, err := NewHandler(t.Context(), t.TempDir(), Options{InitialPeers: []mesh.PeerTrust{{
+		ID: "peer", Name: "公司电脑", SPKIFingerprint: fingerprint("b"), AllowInbound: mesh.BoolPtr(true), AllowOutbound: mesh.BoolPtr(false),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.hubState(true, "", nil)
+	if _, _, err := h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) { s.HubMachineID = "m1"; return s, nil }); err != nil {
+		t.Fatal(err)
+	}
+	h.hubMu.Lock()
+	h.hubNodeToMachineID[fingerprint("b")] = "m2"
+	_, _, h.hubReported = topologyFacts(hubTopologyResponseDTO{Edges: []hubTopologyEdgeDTO{
+		{FromMachineID: "m2", ToMachineID: "m1", AuthState: "granted", Connected: true, Transport: "public", RTTMs: 24},
+	}}, nil)
+	h.hubMu.Unlock()
+	edges := h.buildSnapshot().GetInboundEdges()
+	if len(edges) != 1 || !edges[0].GetConnected() || edges[0].GetTransport() != loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_PUBLIC || edges[0].GetRttMs() != 24 {
+		t.Fatalf("%v", edges)
+	}
+	for _, m := range h.buildSnapshot().GetMachines() {
+		if m.GetId() == "peer" && m.GetOnline() {
+			t.Fatal("an inbound link was offered as a route")
+		}
+	}
+	h.hubState(true, "", reason.New(reason.HubUnreachable, ""))
+	if h.buildSnapshot().GetInboundEdges()[0].GetConnected() {
+		t.Fatal("an old report still counts while the Hub is unreachable")
 	}
 }
 

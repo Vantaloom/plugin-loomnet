@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -95,5 +96,25 @@ func TestSharedReasonHasNoDetail(t *testing.T) {
 	got := sharedReason(reason.New(reason.ProxyUnavailable, "dial tcp 10.0.0.8:7890").Error())
 	if strings.Contains(got, "10.0.0.8") || reason.Parse(got).Code != reason.ProxyUnavailable {
 		t.Fatal(got)
+	}
+}
+
+// 发过一帧之后隔一会儿再写也要写得出去：Hub 每 30 秒问一次在不在，答不上就会断开。
+func TestEveryHubWriteGetsItsOwnTimeLimit(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	raw, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if err := raw.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&watchedConn{Conn: raw}).Write([]byte("pong")); err != nil {
+		t.Fatalf("the limit of an earlier write is still in force: %v", err)
 	}
 }

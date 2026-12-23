@@ -144,7 +144,7 @@ type Handler struct {
 	punchOffers        chan struct{}
 	hubPresence        map[string]hubPresence // 按密钥指纹
 	hubGrants          []hubGrant             // 账号里批准过的连线
-	hubReported        map[string]string      // 连线 → 发起的一端报给 Hub 的原因
+	hubReported        map[string]hubReport   // 连线 → 发起的一端报给 Hub 的情况
 	lastCheckedMs      int64
 	hubNodeToMachineID map[string]string
 	hubSyncedEdges     map[string]string

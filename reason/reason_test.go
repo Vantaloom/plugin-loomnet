@@ -42,4 +42,9 @@ func TestReadmeListsEveryCode(t *testing.T) {
 			t.Errorf("README does not list %s", code)
 		}
 	}
+	for code, text := range otherSide {
+		if !strings.Contains(string(readme), "| `"+string(code)+"?side=other` | "+text+" |") {
+			t.Errorf("README does not show %s seen from the other side", code)
+		}
+	}
 }

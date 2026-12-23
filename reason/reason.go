@@ -58,6 +58,16 @@ var texts = map[Code]string{
 	ProxyRefused:     "代理不允许这个连接",
 }
 
+// 参数 side=other：问题出在对方那一边，由对方报过来。
+var otherSide = map[Code]string{
+	UDPBlocked:       "对方的网络挡住了直接打洞",
+	PublicPortClosed: "对方连不到这台电脑的入口",
+	EntryBlocked:     "对方连到了入口，但加密连接被中断",
+	ProxyUnavailable: "对方设置的代理连不上",
+	ProxyAuth:        "对方代理的账号或密码不对",
+	ProxyRefused:     "对方的代理不允许这个连接",
+}
+
 // Codes 列出全部编号，测试拿它核对 README 和界面文案。
 func Codes() []Code {
 	all := make([]Code, 0, len(texts))
@@ -91,13 +101,28 @@ func (e *Error) With(key, value string) *Error {
 	return e
 }
 
+// FromOther 把对方报来的原因换到本机的角度来说。
+func (e *Error) FromOther() *Error {
+	if e.Params.Get("side") == "other" {
+		return e.With("side", "this")
+	}
+	return e.With("side", "other")
+}
+
+func (e *Error) text() string {
+	if other := otherSide[e.Code]; other != "" && e.Params.Get("side") == "other" {
+		return other
+	}
+	return texts[e.Code]
+}
+
 func (e *Error) Error() string {
 	var b strings.Builder
 	b.WriteString("[" + string(e.Code))
 	if len(e.Params) > 0 {
 		b.WriteString("?" + e.Params.Encode())
 	}
-	b.WriteString("] " + texts[e.Code])
+	b.WriteString("] " + e.text())
 	if e.Detail != "" {
 		b.WriteString("：" + e.Detail)
 	}
@@ -124,7 +149,7 @@ func Plain(err error) string {
 	if coded == nil {
 		return err.Error()
 	}
-	return texts[coded.Code]
+	return coded.text()
 }
 
 // Or 保留已有的编号，没有时按 code 编号。

@@ -66,6 +66,16 @@ func transportLabel(kind loomnetv1.LoomTransportKind) (string, string) {
 	}
 }
 
+// transportKind 认出 transportLabel 写给 Hub 的那个词。
+func transportKind(wire string) loomnetv1.LoomTransportKind {
+	for kind := range loomnetv1.LoomTransportKind_name {
+		if known, _ := transportLabel(loomnetv1.LoomTransportKind(kind)); known == wire {
+			return loomnetv1.LoomTransportKind(kind)
+		}
+	}
+	return loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_OFFLINE
+}
+
 func (h *Handler) computeCurrentMultiHopMap(cur persistedLoomState) map[string][]loomwire.MultiHopPath {
 	directMap := make(map[string]uint32)
 	for _, nb := range h.meshNode.AllDirectNeighbors() {

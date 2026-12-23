@@ -71,8 +71,19 @@ func hostPort(u *url.URL) string {
 	return net.JoinHostPort(u.Hostname(), port)
 }
 
-// watchedConn 太久没有收到任何数据就报错，好让信令重连。
+// 一帧这么久还写不出去，就当连接断了。
+const hubWriteLimit = 8 * time.Second
+
+// watchedConn 太久没有收到任何数据、或者写不出去就报错，好让信令重连。回答 Hub 的询问不经过
+// sendHubSignal，所以每次写都重新计时。
 type watchedConn struct{ net.Conn }
+
+func (c *watchedConn) Write(p []byte) (int, error) {
+	if err := c.SetWriteDeadline(time.Now().Add(hubWriteLimit)); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(p)
+}
 
 func (c *watchedConn) Read(p []byte) (int, error) {
 	if err := c.SetReadDeadline(time.Now().Add(hubSilence)); err != nil {
@@ -84,7 +95,7 @@ func (c *watchedConn) Read(p []byte) (int, error) {
 // hubState 更新和 Hub 的连接情况。err 为空表示信令已经连上。
 func (h *Handler) hubState(signedIn bool, endpoint string, err error) {
 	h.hubMu.Lock()
-	changed := h.hubLoggedIn != signedIn || h.hubConnected != (signedIn && err == nil)
+	changed := h.hubLoggedIn != signedIn || h.hubConnected != (signedIn && err == nil) || codeOf(h.hubLastError) != reason.Of(err)
 	h.hubLoggedIn, h.hubConnected, h.hubEndpoint = signedIn, signedIn && err == nil, endpoint
 	h.hubLastError = ""
 	if err != nil {
@@ -97,16 +108,23 @@ func (h *Handler) hubState(signedIn bool, endpoint string, err error) {
 	}
 }
 
+func codeOf(problem string) reason.Code {
+	if why := reason.Parse(problem); why != nil {
+		return why.Code
+	}
+	return ""
+}
+
 var errSignedOut = reason.New(reason.SignedOut, "")
 
-// hubProblem 是现在用不了 Hub 的原因，能用时为空。
+// hubProblem 是现在用不了 Hub 的原因。能用、或者刚启动还不知道时为空。
 func (h *Handler) hubProblem() string {
 	h.hubMu.RLock()
 	defer h.hubMu.RUnlock()
 	switch {
 	case h.hubConnected:
 		return ""
-	case !h.hubLoggedIn && h.hubLastError == "", reason.Of(h.hubSyncError) == reason.SignedOut:
+	case reason.Of(h.hubSyncError) == reason.SignedOut:
 		return errSignedOut.Error() // 登录过期时信令只说握手失败，同步那边说得清楚
 	}
 	return h.hubLastError
@@ -121,9 +139,6 @@ func (h *Handler) sendHubSignal(frame hubSignalFrame) error {
 	h.hubMu.RUnlock()
 	if ws == nil {
 		return errHubNotConnected
-	}
-	if err := ws.SetWriteDeadline(time.Now().Add(8 * time.Second)); err != nil {
-		return err
 	}
 	return websocket.JSON.Send(ws, frame)
 }

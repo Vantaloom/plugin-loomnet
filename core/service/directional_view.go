@@ -146,7 +146,11 @@ func (h *Handler) buildDirectionalTopologyView(
 		if p.InboundAllowed() {
 			var lastErr string
 			if !online {
-				lastErr = h.inboundProblem(p, cur.HubMachineID)
+				if report := h.reportedBy(p, cur.HubMachineID); report.connected {
+					online, tr, rtt = true, report.transport, report.rtt
+				} else {
+					lastErr = h.inboundProblem(p, cur.HubMachineID)
+				}
 			}
 			inbound = append(inbound, &loomnetv1.LoomDirectionalEdge{
 				EdgeId:              p.ID + "->" + cur.NodeID,

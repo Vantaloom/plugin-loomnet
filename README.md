@@ -44,7 +44,16 @@ Every failure that has a known cause carries one of these codes. It travels in f
 | `proxy-auth` | 代理的账号或密码不对 | The proxy answers 407. |
 | `proxy-refused` | 代理不允许这个连接 | The proxy answers 403 or another 4xx. |
 
-The parameter `side` of `udp-blocked` says whose network it is: `this` or `other`.
+The parameter `side` says where the problem is, `this` computer or the `other` one. It comes with `udp-blocked`, and with every reason that the computer at the start of a link reports to the one at its end. With `side=other` these read differently:
+
+| Code | Shown as |
+| --- | --- |
+| `udp-blocked?side=other` | 对方的网络挡住了直接打洞 |
+| `public-port-closed?side=other` | 对方连不到这台电脑的入口 |
+| `entry-blocked?side=other` | 对方连到了入口，但加密连接被中断 |
+| `proxy-unavailable?side=other` | 对方设置的代理连不上 |
+| `proxy-auth?side=other` | 对方代理的账号或密码不对 |
+| `proxy-refused?side=other` | 对方的代理不允许这个连接 |
 
 ## Hole punching through the Hub
 

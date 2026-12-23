@@ -18,12 +18,13 @@ func (h *Handler) outboundProblem(p mesh.PeerTrust) string {
 	case p.OutboundAuthState == "denied":
 		return reason.New(reason.AuthDenied, "").Error()
 	}
-	if problem := h.hubProblem(); problem != "" {
-		return problem
-	}
 	h.hubMu.RLock()
+	onHub := h.hubConnected
 	presence, known := h.hubPresence[strings.ToLower(p.SPKIFingerprint)]
 	h.hubMu.RUnlock()
+	if !onHub {
+		return h.hubProblem()
+	}
 	if known && !presence.connected && !presence.via {
 		return reason.New(reason.TargetOffline, "").Error()
 	}
@@ -62,28 +63,42 @@ func (h *Handler) outboundProblem(p mesh.PeerTrust) string {
 	return reason.New(reason.DirectFailed, "没有启用跨网络的连接方式").Error()
 }
 
+// reportedBy 是 p 报给 Hub 的、从它连到本机的那条线的情况。本机没连着 Hub 时是旧的，不算数。
+func (h *Handler) reportedBy(p mesh.PeerTrust, self string) hubReport {
+	h.hubMu.RLock()
+	defer h.hubMu.RUnlock()
+	if !h.hubConnected {
+		return hubReport{}
+	}
+	return h.hubReported[hubGrant{h.hubNodeToMachineID[strings.ToLower(p.SPKIFingerprint)], self}.key()]
+}
+
 // inboundProblem 是 p 连不过来的原因，由发起的一端报给 Hub。
 func (h *Handler) inboundProblem(p mesh.PeerTrust, self string) string {
 	if problem := h.hubProblem(); problem != "" {
 		return problem
 	}
 	h.hubMu.RLock()
-	defer h.hubMu.RUnlock()
-	fp := strings.ToLower(p.SPKIFingerprint)
-	if presence, known := h.hubPresence[fp]; known && !presence.connected && !presence.via {
+	presence, known := h.hubPresence[strings.ToLower(p.SPKIFingerprint)]
+	h.hubMu.RUnlock()
+	if known && !presence.connected && !presence.via {
 		return reason.New(reason.SourceOffline, "").Error()
 	}
-	if why := reason.Parse(h.hubReported[hubGrant{h.hubNodeToMachineID[fp], self}.key()]); why != nil {
-		return why.Error()
+	if why := reason.Parse(h.reportedBy(p, self).problem); why != nil && why.Code != reason.TargetOffline {
+		return why.FromOther().Error() // 说本机不在线的是断线那阵子的旧消息
 	}
 	return ""
 }
 
-// sharedReason 只留编号和说明。技术细节里有本机的代理和内网地址，不交给 Hub 和另一台电脑。
+// sharedReason 只留编号、是哪一边和说明。技术细节里有本机的代理和内网地址，不交给 Hub 和另一台电脑。
 func sharedReason(problem string) string {
 	why := reason.Parse(problem)
 	if why == nil {
 		return ""
 	}
-	return reason.New(why.Code, "").Error()
+	shared := reason.New(why.Code, "")
+	if side := why.Params.Get("side"); side != "" {
+		shared.With("side", side)
+	}
+	return shared.Error()
 }
