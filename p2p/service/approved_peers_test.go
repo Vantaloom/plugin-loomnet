@@ -108,6 +108,10 @@ func TestPunchProblem(t *testing.T) {
 		hard     = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_HARD_SYMMETRIC
 		stepping = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_EASY_SYMMETRIC_LINEAR
 	)
+	verified := reason.New(reason.DirectFailed, "").With("stage", "handshake")
+	if got := punchProblem(blocked, cone, verified); got != verified {
+		t.Fatalf("已收到对端探测包时不应继续报告 UDP 被阻断，得到 %v", got)
+	}
 	for _, c := range []struct {
 		self, other loomnetp2pv1.NatBehaviorClass
 		want        reason.Code

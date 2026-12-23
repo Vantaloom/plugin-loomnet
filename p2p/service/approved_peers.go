@@ -186,6 +186,11 @@ func (h *Handler) punchOptions(offer, remote p2p.SignedCapsule) p2p.PunchOptions
 
 // punchProblem 按两边的网络说明为什么没打通。side 是哪一边的网络挡住了。
 func punchProblem(self, other loomnetp2pv1.NatBehaviorClass, err error) error {
+	// A verified peer packet is stronger evidence than the network classification.
+	var why *reason.Error
+	if errors.As(err, &why) && why.Code == reason.DirectFailed && why.Params.Get("stage") == "handshake" {
+		return err
+	}
 	const blocked = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_UDP_BLOCKED
 	unpredictable := func(b loomnetp2pv1.NatBehaviorClass) bool {
 		return b == loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_HARD_SYMMETRIC || b == loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_EASY_SYMMETRIC_LINEAR

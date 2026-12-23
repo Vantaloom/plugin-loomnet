@@ -28,7 +28,7 @@ export function parseReason(text: string | undefined): Reason | null {
 
 export function reasonText(why: Reason, locale: string = getLocale()): string {
   const words: Readonly<Record<string, string>> = locale === "en" ? REASONS.en : REASONS.zh
-  const variant = why.params.owner ? "owner" : why.params.side
+  const variant = why.code === "direct-failed" ? why.params.stage : why.params.owner ? "owner" : why.params.side
   const text = (variant && words[`${why.code}.${variant}`]) || words[why.code] || why.raw
   return text.replace(/\{(\w+)\}/g, (_, key: string) => why.params[key] ?? "")
 }

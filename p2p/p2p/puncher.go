@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"vantaloom.dev/plugins/loomnet/reason"
 	loomnetp2pv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet_p2p/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 )
@@ -44,6 +44,19 @@ type punchHit struct {
 }
 
 var errUnapproved = errors.New("p2p: device is not approved")
+
+// Both manual pairing and Hub negotiation have exchanged addresses by this point.
+// A completed STUN lookup alone does not show that the peer can reach us.
+func punchDeadline(err error, sawPeer bool) error {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	stage := "probe"
+	if sawPeer {
+		stage = "handshake"
+	}
+	return reason.Wrap(reason.DirectFailed, err).With("stage", stage)
+}
 
 // ExecuteHolePunch runs the 3-tier cascading NAT hole-punch state machine (`fastp2p` synthesis + QUIC TLS 1.3 SPKI mTLS):
 //   - Tier 1: Dual-stack IPv6 GUA / LAN-CGNAT Hairpin / Open-Internet Reverse Dial
@@ -196,7 +209,7 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 			if conn, sess := e.ActiveConn(peer.ID); conn != nil && sess != nil {
 				return &PunchResult{PeerID: peer.ID, StrategyUsed: sess.StrategyUsed, RemoteAddr: sess.RemoteAddr, RTTMs: sess.RTTMs}, nil
 			}
-			return nil, fmt.Errorf("P2P hole-punch timed out: %w", ctx.Err())
+			return nil, punchDeadline(ctx.Err(), len(dialedAddrs) > 0 || len(hitCh) > 0)
 
 		case <-checkInboundTick.C:
 			if conn, sess := e.ActiveConn(peer.ID); conn != nil && sess != nil {

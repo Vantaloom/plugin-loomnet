@@ -110,6 +110,14 @@ func (e *Error) FromOther() *Error {
 }
 
 func (e *Error) text() string {
+	if e.Code == DirectFailed {
+		switch e.Params.Get("stage") {
+		case "probe":
+			return "已交换地址，未收到有效对端探测包。请检查两端 UDP 或改用可达的公网入口"
+		case "handshake":
+			return "已收到有效对端探测包，QUIC 握手超时。请检查两端网络是否限制 QUIC"
+		}
+	}
 	if other := otherSide[e.Code]; other != "" && e.Params.Get("side") == "other" {
 		return other
 	}

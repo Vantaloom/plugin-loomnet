@@ -99,7 +99,11 @@ export function DeviceRow({
           </Hint>
           <div className="min-w-0 flex-1">
             <div className="truncate text-body font-medium text-foreground">{peer.name}</div>
-            {line ? <div className="truncate text-label text-muted-foreground tabular-nums">{line}</div> : null}
+            {line ? (
+              <div className={cn("text-label text-muted-foreground tabular-nums", state.kind === "failed" ? "break-words" : "truncate")}>
+                {line}
+              </div>
+            ) : null}
           </div>
         </div>
         {state.kind !== "failed" ? (

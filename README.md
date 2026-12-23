@@ -31,7 +31,9 @@ Every failure that has a known cause carries one of these codes. It travels in f
 | `target-offline` | 对方的电脑不在线 | The other computer is not on the Hub. |
 | `relay-unavailable` | 指定的中转电脑现在用不了 | The relay chosen for this link has no open entry. |
 | `relay-handshake` | 到了中转电脑，但没能接通对方 | The relay answers, the far end does not. |
-| `direct-failed` | 直接连接没有成功 | Hole punching ran on both sides and nothing came through. |
+| `direct-failed` | 直接连接没有成功 | A direct attempt did not complete. See the optional stage below. |
+| `direct-failed?stage=probe` | 已交换地址，未收到有效对端探测包 | No verified peer probe was observed before timeout. Check UDP on both ends or use a reachable public entry. |
+| `direct-failed?stage=handshake` | 已收到有效对端探测包，QUIC 握手超时 | A peer probe arrived but no session was established before timeout. Check QUIC connectivity. |
 | `udp-blocked` | 这个网络挡住了直接打洞 | One of the two networks lets no UDP out. |
 | `symmetric-nat` | 两边的网络都不支持直接打洞 | Both routers use a new port for every destination. |
 | `public-port-closed` | 对方的入口没有回应 | Nothing answers at the public address. On the computer with the entry: the Hub could not connect to it from outside. |

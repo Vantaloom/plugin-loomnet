@@ -36,6 +36,14 @@ test("原因按语言和参数显示", () => {
   assert.equal(problemText("[udp-blocked?side=this] 这个网络挡住了直接打洞", "zh"), "这个网络挡住了直接打洞")
 })
 
+test("区分打洞探测和握手超时，保留故障教程编号", () => {
+  const probe = "[direct-failed?side=other&stage=probe] 超时"
+  assert.equal(parseReason(probe)?.code, "direct-failed")
+  assert.match(problemText(probe, "zh"), /未收到有效对端探测包/)
+  assert.match(problemText("[direct-failed?stage=handshake] 超时", "en"), /QUIC handshake/)
+  assert.equal(problemText("[direct-failed?stage=unknown] 超时", "zh"), "直接连接没有成功")
+})
+
 test("不认识的编号显示后端的原话，没有编号的照原样", () => {
   assert.equal(problemText("[brand-new] 新原因：细节", "en"), "新原因：细节")
   assert.equal(problemText("connection reset", "zh"), "connection reset")
