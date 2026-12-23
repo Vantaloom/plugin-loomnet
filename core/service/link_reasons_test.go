@@ -85,6 +85,22 @@ func TestOutboundProblemNamesTheRealCause(t *testing.T) {
 	}
 }
 
+// 对方拒绝时 Hub 同步会把连出去的权限一并收回，那条线还得留着说明原因。
+func TestARefusedLinkIsStillListed(t *testing.T) {
+	h, err := NewHandler(t.Context(), t.TempDir(), Options{InitialPeers: []mesh.PeerTrust{{
+		ID: "peer", Name: "工作室电脑", SPKIFingerprint: fingerprint("b"), AllowOutbound: mesh.BoolPtr(false), AllowInbound: mesh.BoolPtr(false), OutboundAuthState: "denied",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.hubState(true, "", nil)
+	edges := h.buildSnapshot().GetOutboundEdges()
+	if len(edges) != 1 || edges[0].GetConnected() || codeOf(edges[0].GetLastError()) != reason.AuthDenied {
+		t.Fatalf("%v", edges)
+	}
+}
+
 func TestInboundProblemComesFromTheOtherSide(t *testing.T) {
 	h, err := NewHandler(t.Context(), t.TempDir(), Options{})
 	if err != nil {

@@ -106,7 +106,7 @@ func (h *Handler) buildDirectionalTopologyView(
 			lastHandshakeMs = h.meshNode.PeerLastHandshakeUnixMs(viaIDs[0])
 		}
 
-		if p.OutboundAllowed() {
+		if p.OutboundAllowed() || p.OutboundAuthState == "denied" { // 被拒绝的也列出来，好说明为什么连不上
 			if p.PublicPin != "" && !public {
 				online = false
 				tr = loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_OFFLINE
