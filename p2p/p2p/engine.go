@@ -13,6 +13,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"vantaloom.dev/plugins/loomnet/heartbeat"
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	loomnetp2pv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet_p2p/v1"
 	"vantaloom.dev/sdk/go/loomwire"
@@ -58,6 +59,7 @@ type SessionState struct {
 	EstablishedAtUnixMs int64
 	LastError           string
 	conn                *quic.Conn
+	beat                *heartbeat.Beat
 	auxClose            func() // Non-nil only when won by a birthday-paradox auxiliary socket (closes both quic.Transport and UDP DemuxPacketConn)
 }
 
@@ -472,7 +474,7 @@ func (e *Engine) SessionsSnapshot() []*loomnetp2pv1.P2PPeerSession {
 	defer e.sessMu.Unlock()
 	out := make([]*loomnetp2pv1.P2PPeerSession, 0, len(e.sessions))
 	for _, s := range e.sessions {
-		connected := s.conn != nil && s.conn.Context().Err() == nil
+		connected := s.conn != nil && s.conn.Context().Err() == nil && s.beat.Alive()
 		out = append(out, &loomnetp2pv1.P2PPeerSession{
 			PeerId:              s.PeerID,
 			PeerName:            s.PeerName,

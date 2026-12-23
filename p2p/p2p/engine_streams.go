@@ -12,6 +12,7 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"vantaloom.dev/plugins/loomnet/delivery"
+	"vantaloom.dev/plugins/loomnet/heartbeat"
 	commonv1 "vantaloom.dev/proto/gen/vantaloom/common/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 	"vantaloom.dev/sdk/go/node"
@@ -23,10 +24,14 @@ func (e *Engine) RoundTripPeer(ctx context.Context, peerID string, qos commonv1.
 		e.traffic.RecordError(peerID)
 		return nil, delivery.NotSent(errors.New("p2p: outbound directional access not authorized"))
 	}
-	conn, _ := e.ActiveConn(peerID)
+	conn, session := e.ActiveConn(peerID)
 	if conn == nil {
 		e.traffic.RecordError(peerID)
 		return nil, delivery.NotSent(node.ErrNodeOffline)
+	}
+	if err := session.beat.Ready(ctx); err != nil {
+		e.traffic.RecordError(peerID)
+		return nil, delivery.NotSent(err)
 	}
 	st, err := conn.OpenStreamSync(ctx)
 	if err != nil {
@@ -37,10 +42,14 @@ func (e *Engine) RoundTripPeer(ctx context.Context, peerID string, qos commonv1.
 }
 
 func (e *Engine) OpenRawStream(ctx context.Context, peerID string, kind byte) (loomwire.StreamReadWriteCloser, error) {
-	conn, _ := e.ActiveConn(peerID)
+	conn, session := e.ActiveConn(peerID)
 	if conn == nil {
 		e.traffic.RecordError(peerID)
 		return nil, node.ErrNodeOffline
+	}
+	if err := session.beat.Ready(ctx); err != nil {
+		e.traffic.RecordError(peerID)
+		return nil, err
 	}
 	st, err := conn.OpenStreamSync(ctx)
 	if err != nil {
@@ -125,6 +134,7 @@ func (e *Engine) installWinningSession(peer TrustedPeer, pairing bool, conn *qui
 		RTTMs:               max(1, rttMs),
 		EstablishedAtUnixMs: nowMs,
 		conn:                conn,
+		beat:                heartbeat.Watch(conn),
 		auxClose:            auxClose,
 	}
 	e.sessMu.Unlock()
@@ -264,6 +274,7 @@ func (e *Engine) serveConn(conn *quic.Conn, defaultStrategy string) {
 			RTTMs:               5,
 			EstablishedAtUnixMs: time.Now().UnixMilli(),
 			conn:                conn,
+			beat:                heartbeat.Watch(conn),
 		}
 		needNotify = true
 	}

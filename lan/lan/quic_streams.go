@@ -12,6 +12,7 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"vantaloom.dev/plugins/loomnet/delivery"
+	"vantaloom.dev/plugins/loomnet/heartbeat"
 	commonv1 "vantaloom.dev/proto/gen/vantaloom/common/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 	"vantaloom.dev/sdk/go/node"
@@ -134,6 +135,7 @@ func (q *QuicNode) retainOutboundConn(peerID, hostPort string, rtt uint32, conn 
 	q.peerConns[peerID] = conn
 	q.peerAddrs[peerID] = hostPort
 	q.peerRTTMs[peerID] = rtt
+	q.peerBeats[peerID] = heartbeat.Watch(conn)
 	q.connMu.Unlock()
 	go q.serveConn(conn)
 }
@@ -148,7 +150,11 @@ func (q *QuicNode) ensureConn(ctx context.Context, peerID string) (*quic.Conn, e
 
 	q.connMu.Lock()
 	if c, has := q.peerConns[peerID]; has && c.Context().Err() == nil {
+		beat := q.peerBeats[peerID]
 		q.connMu.Unlock()
+		if err := beat.Ready(ctx); err != nil {
+			return nil, err
+		}
 		return c, nil
 	}
 	q.connMu.Unlock()
@@ -255,6 +261,7 @@ func (q *QuicNode) adoptIfTrusted(conn *quic.Conn, spkiLower string) {
 	q.connMu.Lock()
 	if cur, has := q.peerConns[id]; !has || cur.Context().Err() != nil {
 		q.peerConns[id] = conn
+		q.peerBeats[id] = heartbeat.Watch(conn)
 		if conn.RemoteAddr() != nil {
 			q.peerAddrs[id] = conn.RemoteAddr().String()
 		}

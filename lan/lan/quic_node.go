@@ -11,6 +11,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"vantaloom.dev/plugins/loomnet/heartbeat"
 	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 	"vantaloom.dev/sdk/go/transport"
@@ -118,6 +119,7 @@ type QuicNode struct {
 	peerConns map[string]*quic.Conn
 	peerAddrs map[string]string
 	peerRTTMs map[string]uint32
+	peerBeats map[string]*heartbeat.Beat
 }
 
 func NewQuicNode(parentCtx context.Context, kernelURL, internalToken string, cbs QuicNodeCallbacks) *QuicNode {
@@ -136,6 +138,7 @@ func NewQuicNode(parentCtx context.Context, kernelURL, internalToken string, cbs
 		peerConns:          make(map[string]*quic.Conn),
 		peerAddrs:          make(map[string]string),
 		peerRTTMs:          make(map[string]uint32),
+		peerBeats:          make(map[string]*heartbeat.Beat),
 	}
 }
 
@@ -294,7 +297,7 @@ func (q *QuicNode) ActiveLinks() []struct {
 			continue
 		}
 		p, ok := peers[id]
-		if !ok || p.Isolated {
+		if !ok || p.Isolated || !q.peerBeats[id].Alive() {
 			continue
 		}
 		out = append(out, struct {
@@ -319,7 +322,7 @@ func (q *QuicNode) PeerTraffic(peerID string) *loomnetv1.LoomTrafficStats {
 func (q *QuicNode) IsConnected(peerID string) (bool, uint32) {
 	q.connMu.Lock()
 	defer q.connMu.Unlock()
-	if c, ok := q.peerConns[peerID]; ok && c.Context().Err() == nil {
+	if c, ok := q.peerConns[peerID]; ok && c.Context().Err() == nil && q.peerBeats[peerID].Alive() {
 		return true, max(1, q.peerRTTMs[peerID])
 	}
 	return false, 0
