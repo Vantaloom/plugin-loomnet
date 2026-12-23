@@ -26,6 +26,7 @@ const (
 	PublicPortClosed Code = "public-port-closed"
 	EntryBlocked     Code = "entry-blocked"
 	PortInUse        Code = "port-in-use"
+	PortDenied       Code = "port-denied"
 	NICOffline       Code = "nic-offline"
 	KeyMismatch      Code = "key-mismatch"
 	ProxyUnavailable Code = "proxy-unavailable"
@@ -49,6 +50,7 @@ var texts = map[Code]string{
 	PublicPortClosed: "对方的入口没有回应",
 	EntryBlocked:     "连到了对方的入口，但加密连接被中断",
 	PortInUse:        "入口的端口被别的程序占用",
+	PortDenied:       "系统不让普通程序使用这个端口",
 	NICOffline:       "选定的网卡没有连上网",
 	KeyMismatch:      "对方的身份和登记的不一致",
 	ProxyUnavailable: "你设置的代理连不上",
