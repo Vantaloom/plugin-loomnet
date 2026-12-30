@@ -104,11 +104,14 @@ func (e *Engine) installWinningSession(peer TrustedPeer, pairing bool, conn *qui
 	return nil
 }
 
-// 同时打洞时两端可能各拨出一条连接。只有两条都通时才按双方指纹排序，
-// 让两端都保留指纹较小的一方拨出的那条，单向能通的线路照常使用。
+// 同时打洞时双方约定优先由指纹较小的一端拨号，选中同一条连接。
+func preferOutboundDial(self, peer string) bool {
+	return strings.ToLower(self) < strings.ToLower(peer)
+}
+
 func (e *Engine) registerSession(peer TrustedPeer, conn *quic.Conn, outbound bool, auxClose func(), strategy string, rttMs uint32) {
 	e.mu.RLock()
-	preferOutbound := strings.ToLower(e.identity.SPKIFingerprint) < strings.ToLower(peer.SPKI)
+	preferOutbound := preferOutboundDial(e.identity.SPKIFingerprint, peer.SPKI)
 	e.mu.RUnlock()
 
 	e.sessMu.Lock()
