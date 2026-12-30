@@ -1,4 +1,5 @@
 import * as React from "react"
+import { LoomEdgeAuthState, type LoomNetSnapshot } from "@vantaloom/contracts"
 import { MonitorIcon, Settings2Icon } from "lucide-react"
 import { useWorkbench } from "@vantaloom/workbench-kernel"
 
@@ -39,15 +40,30 @@ const selectMachines = (service: LoomnetService) => service.machines()
 const selectHub = (service: LoomnetService) => service.hub()
 const selectFleetTraffic = (service: LoomnetService) => service.fleetTraffic()
 const selectLive = (service: LoomnetService) => service.live()
-const selectInbound = (service: LoomnetService) => service.snapshot()?.inboundEdges
+const selectSnapshot = (service: LoomnetService) => service.snapshot()
 const NO_MACHINES: never[] = []
+
+function accessLabel(t: ReturnType<typeof useT>, snapshot: LoomNetSnapshot, id: string) {
+  const out = snapshot.outboundEdges.find((edge) => edge.toNodeId === id)
+  const inbound = snapshot.inboundEdges.some((edge) => edge.fromNodeId === id && edge.authState === LoomEdgeAuthState.GRANTED)
+  const labels: string[] = []
+  if (out?.authState === LoomEdgeAuthState.GRANTED) labels.push(t("fleet.outbound"))
+  if (out?.authState === LoomEdgeAuthState.PENDING) labels.push(t("fleet.pending"))
+  if (out?.authState === LoomEdgeAuthState.DENIED) labels.push(t("fleet.denied"))
+  if (inbound) labels.push(t("fleet.inbound"))
+  if (snapshot.transitHops.some((hop) => hop.active && [hop.bridgeNodeId, hop.sourceNodeId, hop.targetNodeId].includes(id))) {
+    labels.push(t("dir.tabTransit"))
+  }
+  return labels.join(" · ") || t("fleet.noAccess")
+}
 
 export function DeviceConnectionsButton() {
   const _t = useT(NS)
   const ctx = useWorkbench()
   const svc = useLoomnet()
   const known = useLoomnetValue(selectMachines, NO_MACHINES)
-  const inbound = useLoomnetValue(selectInbound, undefined)
+  const snapshot = useLoomnetValue(selectSnapshot, null)
+  const inbound = snapshot?.inboundEdges
   const machines = React.useMemo(
     () =>
       known.map((machine) => {
@@ -178,7 +194,14 @@ export function DeviceConnectionsButton() {
               return (
                 <Hint key={row.id} label={hintLabel} side="right">
                   <div className="flex min-h-[26px] w-full items-center gap-2 rounded-md px-2.5 text-left text-body">
-                    <span className="min-w-0 flex-1 truncate text-foreground">{row.name}</span>
+                    <div className="min-w-0 flex-1 py-1">
+                      <div className="truncate text-foreground">{row.name}</div>
+                      {!row.isSelf && snapshot ? (
+                        <div className="text-label text-muted-foreground">
+                          {row.isolated ? _t("fleet.paused") : accessLabel(_t, snapshot, row.id)}
+                        </div>
+                      ) : null}
+                    </div>
                     <span className="flex shrink-0 items-center gap-1.5 text-label text-muted-foreground">
                       <span aria-hidden className={cn("size-1.5 rounded-full", machineDotClass(row))} />
                       <span>{transportText(_t, row.online ? row.transport : "offline", row.activePathNames)}</span>
