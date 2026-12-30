@@ -100,56 +100,73 @@ func (e *Engine) installWinningSession(peer TrustedPeer, pairing bool, conn *qui
 		}
 		return uErr
 	}
-	peer = canonical
-	localStr, remoteStr := "", ""
-	if conn.LocalAddr() != nil {
-		localStr = conn.LocalAddr().String()
-	}
-	if conn.RemoteAddr() != nil {
-		remoteStr = conn.RemoteAddr().String()
-	}
-	nowMs := time.Now().UnixMilli()
+	e.registerSession(canonical, conn, true, auxClose, strategy, rttMs)
+	return nil
+}
+
+// 同时打洞时两端可能各拨出一条连接。只有两条都通时才按双方指纹排序，
+// 让两端都保留指纹较小的一方拨出的那条，单向能通的线路照常使用。
+func (e *Engine) registerSession(peer TrustedPeer, conn *quic.Conn, outbound bool, auxClose func(), strategy string, rttMs uint32) {
+	e.mu.RLock()
+	preferOutbound := strings.ToLower(e.identity.SPKIFingerprint) < strings.ToLower(peer.SPKI)
+	e.mu.RUnlock()
 
 	e.sessMu.Lock()
-	if old, ok := e.sessions[peer.ID]; ok && old.conn != nil && old.conn != conn {
-		if old.conn.Context().Err() == nil {
+	old := e.sessions[peer.ID]
+	if old != nil && old.conn != nil && old.conn.Context().Err() == nil {
+		if old.outbound == outbound || old.outbound == preferOutbound {
 			e.sessMu.Unlock()
 			_ = conn.CloseWithError(0, "duplicate p2p session")
 			if auxClose != nil {
 				auxClose()
 			}
-			return nil
-		}
-		if old.auxClose != nil {
-			old.auxClose()
+			return
 		}
 	}
-	e.sessions[peer.ID] = &SessionState{
+	session := &SessionState{
 		PeerID:              peer.ID,
 		PeerName:            peer.Name,
 		SPKI:                peer.SPKI,
 		StrategyUsed:        strategy,
-		LocalAddr:           localStr,
-		RemoteAddr:          remoteStr,
 		RTTMs:               max(1, rttMs),
-		EstablishedAtUnixMs: nowMs,
+		EstablishedAtUnixMs: time.Now().UnixMilli(),
 		conn:                conn,
+		outbound:            outbound,
 		beat:                heartbeat.Watch(conn),
 		auxClose:            auxClose,
 	}
+	if addr := conn.LocalAddr(); addr != nil {
+		session.LocalAddr = addr.String()
+	}
+	if addr := conn.RemoteAddr(); addr != nil {
+		session.RemoteAddr = addr.String()
+	}
+	e.sessions[peer.ID] = session
 	e.sessMu.Unlock()
 
+	if old != nil && old.conn != nil {
+		_ = old.conn.CloseWithError(0, "replaced p2p session")
+	}
 	if auxClose != nil {
 		go func() {
 			<-conn.Context().Done()
 			auxClose()
 		}()
 	}
-	go e.serveConn(conn, strategy)
+	go e.serveStreams(conn, strings.ToLower(peer.SPKI))
 	if e.cbs.OnPeerConnected != nil {
-		e.cbs.OnPeerConnected(peer, remoteStr, strategy, max(1, rttMs))
+		e.cbs.OnPeerConnected(peer, session.RemoteAddr, strategy, session.RTTMs)
 	}
-	return nil
+}
+
+func (e *Engine) serveStreams(conn *quic.Conn, spkiLower string) {
+	for {
+		st, err := conn.AcceptStream(e.rootCtx)
+		if err != nil {
+			return
+		}
+		go e.handleStream(st, spkiLower)
+	}
 }
 
 func (e *Engine) parkQuarantinedInbound(spkiLower string, conn *quic.Conn) (*quarantinedInbound, time.Duration) {
@@ -253,45 +270,9 @@ func (e *Engine) serveConn(conn *quic.Conn, defaultStrategy string) {
 		return
 	}
 
-	e.sessMu.Lock()
-	cur, has := e.sessions[peer.ID]
-	needNotify := false
-	if !has || cur.conn == nil || cur.conn.Context().Err() != nil {
-		remoteStr, localStr := "", ""
-		if conn.RemoteAddr() != nil {
-			remoteStr = conn.RemoteAddr().String()
-		}
-		if conn.LocalAddr() != nil {
-			localStr = conn.LocalAddr().String()
-		}
-		e.sessions[peer.ID] = &SessionState{
-			PeerID:              peer.ID,
-			PeerName:            peer.Name,
-			SPKI:                spkiLower,
-			StrategyUsed:        defaultStrategy,
-			LocalAddr:           localStr,
-			RemoteAddr:          remoteStr,
-			RTTMs:               5,
-			EstablishedAtUnixMs: time.Now().UnixMilli(),
-			conn:                conn,
-			beat:                heartbeat.Watch(conn),
-		}
-		needNotify = true
-	}
-	e.sessMu.Unlock()
+	e.registerSession(peer, conn, false, nil, defaultStrategy, 5)
 	if adoptedSignal != nil {
 		close(adoptedSignal)
-	}
-	if needNotify && e.cbs.OnPeerConnected != nil && conn.RemoteAddr() != nil {
-		e.cbs.OnPeerConnected(peer, conn.RemoteAddr().String(), defaultStrategy, 5)
-	}
-
-	for {
-		st, sErr := conn.AcceptStream(e.rootCtx)
-		if sErr != nil {
-			return
-		}
-		go e.handleStream(st, spkiLower)
 	}
 }
 

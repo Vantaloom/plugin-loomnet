@@ -22,6 +22,7 @@ import { useT } from "@vantaloom/plugin-sdk/shared/i18n"
 import { openTutorial, parseReason, problemText } from "../../../ui/reason"
 import { useLoomnet, useLoomnetValue } from "./api"
 import { NS } from "./i18n"
+import { ReconnectButton } from "./reconnect-button"
 import { formatTrafficRate, toSafeNumber } from "./traffic-format"
 
 type LinkTab = "outbound" | "inbound" | "transit"
@@ -151,6 +152,7 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {renderEdgeBadge(edge)}
+          <ReconnectButton peer={snap?.machines.find((m) => m.id === peerId)} edge={edge} targetNodeId={targetNodeId} />
           <Button
             type="button"
             variant="outline"

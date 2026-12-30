@@ -60,18 +60,7 @@ func (h *Handler) connectApprovedPeers(ctx context.Context) {
 			continue
 		}
 		wanted[id] = true
-		h.mu.Lock()
-		state := h.punches[id]
-		if state == nil {
-			state = &punchState{}
-			h.punches[id] = state
-		}
-		due := !state.busy && (time.Now().After(state.next) || state.network != network)
-		if due {
-			state.busy = true
-		}
-		h.mu.Unlock()
-		if due {
+		if h.beginPunch(id, network, false) {
 			go func() {
 				_, _ = h.connectPeer(h.rootCtx, id) // 结果记在 punchState 里
 			}()
@@ -84,6 +73,26 @@ func (h *Handler) connectApprovedPeers(ctx context.Context) {
 		}
 	}
 	h.mu.Unlock()
+}
+
+// 自动重试、Hub 唤起和手动打洞共用同一台设备的在途标记。
+func (h *Handler) beginPunch(id, network string, retry bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	state := h.punches[id]
+	if state == nil {
+		state = &punchState{}
+		h.punches[id] = state
+	}
+	if state.busy || (!retry && state.network == network && time.Now().Before(state.next)) {
+		return false
+	}
+	state.busy = true
+	if retry {
+		state.failures = 0
+		state.problem = nil
+	}
+	return true
 }
 
 // wantsPunch 说这条连线要不要打洞：有别的直达线路就不用，除非用户指定了走直接打洞。
@@ -210,6 +219,9 @@ func (h *Handler) PunchTrustedPeer(ctx context.Context, req *connect.Request[loo
 	id := strings.TrimSpace(req.Msg.GetPeerNodeId())
 	if id == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("peer_node_id is required"))
+	}
+	if !h.beginPunch(id, h.engine.CachedNAT().GetMappedIpv4(), true) {
+		return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("正在连接这台设备"))
 	}
 	res, err := h.connectPeer(ctx, id)
 	if err != nil {

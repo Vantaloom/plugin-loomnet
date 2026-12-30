@@ -79,6 +79,16 @@ func TestOnlyApprovedDevicesGetAnAnswer(t *testing.T) {
 	}
 }
 
+func TestRetrySkipsBackoffButDoesNotStartASecondPunch(t *testing.T) {
+	h, _ := testHandler(t, "a")
+	h.mu.Lock()
+	h.punches["b"] = &punchState{next: time.Now().Add(punchRetryMax), failures: 7}
+	h.mu.Unlock()
+	if h.beginPunch("b", "", false) || !h.beginPunch("b", "", true) || h.beginPunch("b", "", true) {
+		t.Fatal("退避期间仅允许一次主动重试")
+	}
+}
+
 func TestWhenAnApprovedLinkIsPunched(t *testing.T) {
 	const granted, pending = loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_GRANTED, loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_PENDING
 	const public, mesh = loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_PUBLIC, loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_MESH

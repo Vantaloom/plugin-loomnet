@@ -235,7 +235,8 @@ func (h *Handler) ProbeTransportPeer(_ context.Context, req *connect.Request[loo
 	if strings.TrimSpace(req.Header().Get(transport.CallerPluginHeader)) != "builtin.loomnet" && h.kernelURL != "" {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("restricted to builtin.loomnet"))
 	}
-	conn, sess := h.engine.ActiveConn(strings.TrimSpace(req.Msg.GetPeerId()))
+	id := strings.TrimSpace(req.Msg.GetPeerId())
+	conn, sess := h.engine.ActiveConn(id)
 	if conn != nil && sess != nil {
 		return connect.NewResponse(&loomnetv1.ProbeTransportPeerResponse{
 			Reachable:      true,
@@ -243,10 +244,18 @@ func (h *Handler) ProbeTransportPeer(_ context.Context, req *connect.Request[loo
 			ActiveEndpoint: sess.RemoteAddr,
 		}), nil
 	}
-	return connect.NewResponse(&loomnetv1.ProbeTransportPeerResponse{
-		Reachable:    false,
-		ErrorMessage: "no active P2P session",
-	}), nil
+	if req.Msg.GetReconnect() {
+		cur, _ := h.store.Get()
+		peer, ok := h.engine.TrustedPeerByID(id)
+		if !ok || !peer.OutboundAllowed() || !strings.EqualFold(peer.SPKI, req.Msg.GetSpkiFingerprint()) {
+			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("没有这台设备的出站授权"))
+		}
+		if cur.Enabled && (cur.AutoMeshDirectUpgrade || req.Msg.GetManual()) && h.beginPunch(id, h.engine.CachedNAT().GetMappedIpv4(), true) {
+			go h.connectPeer(h.rootCtx, id)
+		}
+		return connect.NewResponse(&loomnetv1.ProbeTransportPeerResponse{}), nil
+	}
+	return connect.NewResponse(&loomnetv1.ProbeTransportPeerResponse{ErrorMessage: "no active P2P session"}), nil
 }
 
 func (h *Handler) WrapMux(connectMux http.Handler) http.Handler {

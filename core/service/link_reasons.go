@@ -90,15 +90,20 @@ func (h *Handler) inboundProblem(p mesh.PeerTrust, self string) string {
 	return ""
 }
 
-// sharedReason 只留编号、是哪一边和说明。技术细节里有本机的代理和内网地址，不交给 Hub 和另一台电脑。
+// sharedReason 只共享已知的方向和失败阶段。技术细节里可能有代理和内网地址。
 func sharedReason(problem string) string {
 	why := reason.Parse(problem)
 	if why == nil {
 		return ""
 	}
 	shared := reason.New(why.Code, "")
-	if side := why.Params.Get("side"); side != "" {
+	if side := why.Params.Get("side"); side == "this" || side == "other" {
 		shared.With("side", side)
+	}
+	if why.Code == reason.DirectFailed {
+		if stage := why.Params.Get("stage"); stage == "probe" || stage == "handshake" {
+			shared.With("stage", stage)
+		}
 	}
 	return shared.Error()
 }

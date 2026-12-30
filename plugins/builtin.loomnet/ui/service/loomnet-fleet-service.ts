@@ -328,15 +328,23 @@ export class LoomnetFleetService extends Service implements LoomnetService {
   }
 
   probeRoutes = async (machineId = "", nodeId = "local"): Promise<void> => {
+    await this.probe(machineId, nodeId, false)
+  }
+
+  reconnect = (machineId: string, nodeId: string) => this.probe(machineId, nodeId, true)
+
+  private async probe(machineId: string, nodeId: string, reconnect: boolean) {
     const clean = this.normNode(nodeId)
     const res = await this.rpc().probePeerRoutes(
       create(ProbePeerRoutesRequestSchema, {
         meta: this.cmdMeta(clean),
         machineId,
+        reconnect,
       }),
       { headers: this.nodeHeaders(clean) }
     )
     this.applySnapshot(clean, res.snapshot)
+    return res.reconnectRequested
   }
 
   setIsolation = async (

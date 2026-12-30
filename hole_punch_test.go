@@ -27,9 +27,10 @@ import (
 // computer 是一台装了多机互联和打洞两个插件的电脑，内核是假的，插件是真的。
 type computer struct {
 	kernelv1connect.UnimplementedKernelTransportServiceHandler
-	core  *core.Handler
-	p2p   *p2p.Handler
-	hubID string
+	core    *core.Handler
+	p2p     *p2p.Handler
+	hubID   string
+	account *hubtest.Account
 }
 
 func (c *computer) ListPlugins(context.Context, *connect.Request[kernelv1.ListPluginsRequest]) (*connect.Response[kernelv1.ListPluginsResponse], error) {
@@ -42,7 +43,7 @@ func newComputer(t *testing.T, hub *hubtest.Hub, name string, pass func(*net.UDP
 	t.Helper()
 	c := &computer{}
 	plugins := http.NewServeMux()
-	kernel, _ := hub.Kernel(t, hub.URL, func(mux *http.ServeMux) {
+	kernel, account := hub.Kernel(t, hub.URL, func(mux *http.ServeMux) {
 		mux.Handle(kernelv1connect.NewKernelTransportServiceHandler(c))
 		mux.HandleFunc("GET /hello", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "这里是 "+name) })
 		mux.Handle("/vantaloom.plugins.loomnet.v1.", plugins)
@@ -50,6 +51,7 @@ func newComputer(t *testing.T, hub *hubtest.Hub, name string, pass func(*net.UDP
 		mux.Handle("/vantaloom.plugins.loomnet.v1.LoomNetCoordinatorService/", plugins)
 		mux.Handle("/vantaloom.plugins.loomnet.v1.LoomTransportProviderService/", plugins)
 	})
+	c.account = account
 	var err error
 	if c.core, err = core.NewHandler(t.Context(), t.TempDir(), core.Options{KernelURL: kernel, InternalToken: "tok"}); err != nil {
 		t.Fatal(err)
@@ -75,6 +77,9 @@ func newComputer(t *testing.T, hub *hubtest.Hub, name string, pass func(*net.UDP
 			return false
 		}
 		spki := c.spki()
+		if !c.snapshot().GetHub().GetConnected() {
+			return false
+		}
 		hub.Lock()
 		defer hub.Unlock()
 		for id, m := range hub.Machines {
@@ -170,6 +175,103 @@ func TestApprovedComputersConnectByThemselves(t *testing.T) {
 	}
 }
 
+func TestBothEndsReportLostConnection(t *testing.T) {
+	t.Parallel()
+	hub := hubtest.Start(t)
+	hub.Apart = true
+	a, b := newComputer(t, hub, "甲", nil), newComputer(t, hub, "乙", nil)
+	approve(t, hub, a, b)
+	until(t, "两端未建立连接", 35*time.Second, func() bool {
+		for _, c := range []*computer{a, b} {
+			res, err := c.core.ProbePeerRoutes(t.Context(), connect.NewRequest(&loomnetv1.ProbePeerRoutesRequest{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(res.Msg.Snapshot.Machines, func(m *loomnetv1.LoomMachineNode) bool {
+				return !m.IsSelf && m.Online && m.Transport == loomnetv1.LoomTransportKind_LOOM_TRANSPORT_KIND_P2P
+			}) {
+				return false
+			}
+		}
+		return true
+	})
+	for _, c := range []*computer{a, b} {
+		if _, err := c.core.SyncHubFleet(t.Context(), connect.NewRequest(&loomnetv1.SyncHubFleetRequest{})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hub.Lock()
+	hub.Refuse = "target-offline"
+	hub.Relayed = nil
+	hub.Unlock()
+	b.p2p.Engine().DisconnectPeer(b.snapshot().InboundEdges[0].FromNodeId)
+	until(t, "连接断开后没有收到双方的恢复请求", 20*time.Second, func() bool {
+		hub.Lock()
+		defer hub.Unlock()
+		reported := map[string]string{}
+		for _, frame := range hub.Relayed {
+			if frame.Type == "loom-reconnect" {
+				reported[frame.From] = frame.To
+			}
+		}
+		return reported[a.hubID] == b.hubID && reported[b.hubID] == a.hubID
+	})
+}
+
+func TestReceiverCanRequestReconnectDuringBackoff(t *testing.T) {
+	t.Parallel()
+	hub := hubtest.Start(t)
+	hub.Apart = true
+	hub.Refuse = "target-offline"
+	a, b := newComputer(t, hub, "甲", nil), newComputer(t, hub, "乙", nil)
+	approve(t, hub, a, b)
+	until(t, "第一次邀请未被拒绝", 35*time.Second, func() bool {
+		if _, code, _ := a.link(); code != reason.TargetOffline {
+			return false
+		}
+		hub.Lock()
+		defer hub.Unlock()
+		return slices.ContainsFunc(hub.Relayed, func(f hubtest.Frame) bool { return f.Type == "loom-offer" })
+	})
+	until(t, "接收方没有入站授权", 5*time.Second, func() bool {
+		return len(b.snapshot().GetInboundEdges()) == 1
+	})
+	hub.Lock()
+	hub.Refuse = ""
+	hub.Relayed = nil
+	hub.Unlock()
+	edge := b.snapshot().GetInboundEdges()[0]
+	res, err := b.core.ProbePeerRoutes(t.Context(), connect.NewRequest(&loomnetv1.ProbePeerRoutesRequest{
+		MachineId: edge.FromNodeId, Reconnect: true,
+	}))
+	if err != nil || !res.Msg.ReconnectRequested {
+		t.Fatalf("重试未受理：%v", err)
+	}
+	until(t, "接收方未通知 Hub", time.Second, func() bool {
+		hub.Lock()
+		defer hub.Unlock()
+		return slices.ContainsFunc(hub.Relayed, func(f hubtest.Frame) bool {
+			return f.Type == "loom-reconnect" && f.From == b.hubID && f.To == a.hubID
+		})
+	})
+	for _, pair := range [][2]string{{a.hubID, b.hubID}, {b.hubID, a.hubID}} {
+		hub.Push(pair[0], hubtest.Frame{Type: "loom-retry", From: pair[1], To: pair[0], Payload: []byte("{}")})
+	}
+	until(t, "Hub 唤起后仍在等待自动重试", 9*time.Second, func() bool {
+		return len(a.p2p.Engine().SessionsSnapshot()) == 1 && len(b.p2p.Engine().SessionsSnapshot()) == 1
+	})
+	if len(b.snapshot().GetOutboundEdges()) != 0 {
+		t.Fatal("重试改变了访问方向")
+	}
+	hub.Lock()
+	defer hub.Unlock()
+	for _, f := range hub.Relayed {
+		if f.Type == "loom-offer" && f.From != a.hubID {
+			t.Fatal("只有入站授权的接收方发起了打洞")
+		}
+	}
+}
+
 func TestUnapprovedComputerGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	hub := hubtest.Start(t)
@@ -178,15 +280,29 @@ func TestUnapprovedComputerGetsNoAnswer(t *testing.T) {
 	hub.Link(a.hubID, b.hubID, "pending")
 	hub.Push(a.hubID, hubtest.Frame{Type: "directional-edge-updated"})
 	until(t, "应该是等待批准", 10*time.Second, func() bool { ok, code, _ := a.link(); return !ok && code == reason.AuthPending })
+	_, retryErr := a.core.ProbePeerRoutes(t.Context(), connect.NewRequest(&loomnetv1.ProbePeerRoutesRequest{
+		MachineId: a.snapshot().GetOutboundEdges()[0].ToNodeId, Reconnect: true,
+	}))
+	if connect.CodeOf(retryErr) != connect.CodePermissionDenied {
+		t.Fatalf("未授权的重试应被拒绝：%v", retryErr)
+	}
 
-	// 甲自己以为已经批准（或者被改过），直接把邀请送过去，乙也不能答应。
-	hub.Link(a.hubID, b.hubID, "granted")
+	// 只让甲看到过期的批准，乙始终未授权。关闭自动打洞，以便检查这一次手动邀请的答复。
+	snap, err := a.p2p.GetP2PSnapshot(t.Context(), connect.NewRequest(&loomnetp2pv1.GetP2PSnapshotRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := snap.Msg.Snapshot.Config
+	config.AutoMeshDirectUpgrade = false
+	if _, err := a.p2p.UpdateP2PConfig(t.Context(), connect.NewRequest(&loomnetp2pv1.UpdateP2PConfigRequest{Config: config})); err != nil {
+		t.Fatal(err)
+	}
+	a.account.KeepGrant(a.hubID, b.hubID)
 	hub.Push(a.hubID, hubtest.Frame{Type: "directional-edge-updated"})
 	until(t, "甲没有同步到批准", 10*time.Second, func() bool {
 		es := a.snapshot().GetOutboundEdges()
 		return len(es) == 1 && es[0].GetAuthState() == loomnetv1.LoomEdgeAuthState_LOOM_EDGE_AUTH_STATE_GRANTED
 	})
-	hub.Link(a.hubID, b.hubID, "pending")
 	res, err := a.p2p.PunchTrustedPeer(t.Context(), connect.NewRequest(&loomnetp2pv1.PunchTrustedPeerRequest{PeerNodeId: a.snapshot().GetOutboundEdges()[0].GetToNodeId()}))
 	if err != nil {
 		t.Fatal(err)

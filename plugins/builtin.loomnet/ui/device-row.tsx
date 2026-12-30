@@ -14,6 +14,7 @@ import { type CheckTone, StatusTag } from "../../../ui/transport-panels"
 import { mapProtoTransport } from "./api"
 import { deviceState, type DeviceState } from "./device-state"
 import { NS } from "./i18n"
+import { ReconnectButton } from "./reconnect-button"
 import { transportText } from "./transport-text"
 import {
   formatTrafficBytes,
@@ -29,6 +30,7 @@ const STATE_TAG: Record<Exclude<DeviceState["kind"], "failed">, { tone: CheckTon
 }
 
 export function DeviceRow({
+  targetNodeId,
   peer,
   outbound,
   inbound,
@@ -40,6 +42,7 @@ export function DeviceRow({
   onToggleIsolate,
   onRemove,
 }: {
+  targetNodeId: string
   peer: LoomMachineNode
   outbound: LoomDirectionalEdge | undefined
   inbound: LoomDirectionalEdge | undefined
@@ -106,6 +109,7 @@ export function DeviceRow({
             ) : null}
           </div>
         </div>
+        <ReconnectButton peer={peer} edge={outbound ?? inbound} targetNodeId={targetNodeId} />
         {state.kind !== "failed" ? (
           <StatusTag tone={STATE_TAG[state.kind].tone}>{_t(STATE_TAG[state.kind].text)}</StatusTag>
         ) : hubEndpoint && state.why.code !== "signed-out" ? (

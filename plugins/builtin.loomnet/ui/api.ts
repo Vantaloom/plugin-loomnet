@@ -60,6 +60,7 @@ export interface LoomnetService {
   connectPeerTicket(ticket: string, customName?: string, nodeId?: string): Promise<void>
   setRoutePreference(machineId: string, preference: string, nodeId?: string): Promise<void>
   probeRoutes(machineId?: string, nodeId?: string): Promise<void>
+  reconnect(machineId: string, nodeId: string): Promise<boolean>
   setIsolation(machineId: string, isolated: boolean, nodeId?: string): Promise<void>
   removePeer(machineId: string, nodeId?: string): Promise<void>
   requestDirectionalAccess(

@@ -150,6 +150,8 @@ type Handler struct {
 	hubNodeToMachineID map[string]string
 	hubSyncedEdges     map[string]string
 	hubSignalWakeCh    chan struct{}
+	hubRetries         map[string]string // Hub 设备 ID → 建议的公网中转机，下一次授权同步后处理
+	lastLinks          map[string]linkState
 	probeMu            sync.RWMutex
 	probeCache         map[string]cachedPeerProbe
 	tpMu               sync.RWMutex
@@ -405,13 +407,17 @@ func (h *Handler) refreshAllPeersAsync() {
 }
 
 func (h *Handler) triggerAsyncProbe(p mesh.PeerTrust) {
+	h.probeEndpoints(p, false)
+}
+
+func (h *Handler) probeEndpoints(p mesh.PeerTrust, retry bool) {
 	if p.ID == "" || p.Isolated || p.PublicPin != "" || len(p.Endpoints) == 0 || h.rootCtx.Err() != nil {
 		return
 	}
 	nowMs := time.Now().UnixMilli()
 	h.probeMu.Lock()
 	entry := h.probeCache[p.ID]
-	if entry.inflight || (entry.probedAtUnixMs > 0 && nowMs-entry.probedAtUnixMs < peerProbeMinPeriod.Milliseconds()) {
+	if entry.inflight || (!retry && entry.probedAtUnixMs > 0 && nowMs-entry.probedAtUnixMs < peerProbeMinPeriod.Milliseconds()) {
 		h.probeMu.Unlock()
 		return
 	}

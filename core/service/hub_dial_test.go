@@ -97,6 +97,17 @@ func TestSharedReasonHasNoDetail(t *testing.T) {
 	if strings.Contains(got, "10.0.0.8") || reason.Parse(got).Code != reason.ProxyUnavailable {
 		t.Fatal(got)
 	}
+	for _, stage := range []string{"probe", "handshake"} {
+		failure := reason.New(reason.DirectFailed, "private").With("stage", stage).With("side", "this")
+		got := sharedReason(failure.Error())
+		received := reason.Parse(got).FromOther()
+		if received.Params.Get("stage") != stage || received.Params.Get("side") != "other" || strings.Contains(got, "private") {
+			t.Fatal(got)
+		}
+	}
+	if got := sharedReason("[direct-failed?stage=private&side=private] private"); strings.Contains(got, "private") {
+		t.Fatal(got)
+	}
 }
 
 // 发过一帧之后隔一会儿再写也要写得出去：Hub 每 30 秒问一次在不在，答不上就会断开。

@@ -13,9 +13,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"connectrpc.com/connect"
+
 	v1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/sdk/go/loomwire"
 	"vantaloom.dev/sdk/go/plugin"
+	"vantaloom.dev/sdk/go/transport"
 )
 
 func eventually(t *testing.T, check func() bool) {
@@ -65,6 +69,26 @@ func TestRemovedDevicePreservesOtherStreams(t *testing.T) {
 	h.apply(next)
 	if h.withdrawPending || !h.dir.Published || live.ctx.Err() != nil {
 		t.Fatal("device removal disrupted remaining devices")
+	}
+}
+
+func TestRetryOnlyWakesSelectedRelay(t *testing.T) {
+	h := newHandler(t.Context(), plugin.RuntimeEnv{})
+	defer h.shutdown()
+	h.retry = make(chan struct{}, 1)
+	h.dir.Peers = map[string]device{"a": {ID: "a"}, "b": {ID: "b"}}
+	for _, peer := range h.dir.Peers {
+		h.failed(peer, io.EOF)
+	}
+	req := connect.NewRequest(&v1.ProbeTransportPeerRequest{Reconnect: true, ViaMachineId: "a"})
+	req.Header().Set(transport.CallerPluginHeader, "builtin.loomnet")
+	for range 2 {
+		if _, err := h.ProbeTransportPeer(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(h.retry) != 1 || h.resting(h.dir.Peers["a"]) || !h.resting(h.dir.Peers["b"]) {
+		t.Fatal("重试应只跳过指定入口的退避，并合并刷新请求")
 	}
 }
 
