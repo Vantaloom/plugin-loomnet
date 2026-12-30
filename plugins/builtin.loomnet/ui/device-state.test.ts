@@ -2,7 +2,19 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { parseReason, problemText } from "../../../ui/reason"
-import { deviceState, linkedFrom } from "./device-state"
+import { LoomEdgeAuthState } from "@vantaloom/contracts"
+import { canAccessMachine, deviceState, linkedFrom } from "./device-state"
+
+test("inbound connectivity never grants outbound access", () => {
+  const peer = { isSelf: false, isolated: false }
+  const granted = { authState: LoomEdgeAuthState.GRANTED, connected: true }
+  assert.equal(canAccessMachine(peer), false)
+  assert.equal(canAccessMachine(peer, { ...granted, authState: LoomEdgeAuthState.DENIED }), false)
+  assert.equal(canAccessMachine(peer, { ...granted, connected: false }), false)
+  assert.equal(canAccessMachine({ ...peer, isolated: true }, granted), false)
+  assert.equal(canAccessMachine(peer, granted), true)
+  assert.equal(canAccessMachine({ ...peer, isSelf: true }), true)
+})
 
 const offline = { online: false, isolated: false }
 const down = (lastError: string) => ({ connected: false, lastError })

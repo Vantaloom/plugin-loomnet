@@ -59,6 +59,7 @@ type SessionState struct {
 	EstablishedAtUnixMs int64
 	LastError           string
 	conn                *quic.Conn
+	outbound            bool
 	beat                *heartbeat.Beat
 	auxClose            func() // Non-nil only when won by a birthday-paradox auxiliary socket (closes both quic.Transport and UDP DemuxPacketConn)
 }

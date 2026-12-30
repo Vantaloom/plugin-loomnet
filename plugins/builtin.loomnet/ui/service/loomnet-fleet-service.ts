@@ -5,6 +5,8 @@ import {
   DecideInboundAccessRequestSchema,
   GeneratePairingTicketRequestSchema,
   GetFleetSnapshotRequestSchema,
+  GetHostEnvironmentRequestSchema,
+  KernelHostService,
   LoomNetService as LoomNetRpcService,
   type LoomNetSnapshot,
   type LoomTrafficStats,
@@ -27,6 +29,7 @@ import {
   mapProtoTransport,
   SELF_ONLY,
 } from "../api"
+import { canAccessMachine } from "../device-state"
 
 /** 后端在设备或 Hub 连接有变化时发布，收到就重新取一次快照。 */
 const FLEET_TOPIC = "loomnet.fleet"
@@ -42,6 +45,8 @@ export class LoomnetFleetService extends Service implements LoomnetService {
   static provide = LOOMNET_SERVICE
 
   private machineList: readonly LoomMachine[] = SELF_ONLY
+  private readonly pendingReads = new Map<string, Promise<void>>()
+  private readonly refreshAfterRead = new Set<string>()
   private hubState: LoomHubLink = DEFAULT_HUB
   private fleetTrafficState: LoomTrafficStats | null = null
   private snapshotsByNode = new Map<string, LoomNetSnapshot>()
@@ -60,35 +65,36 @@ export class LoomnetFleetService extends Service implements LoomnetService {
       if (conn.connected && conn.wireMode === "connect-v1") {
         const key = `${conn.bootId ?? "v3"}:${conn.lastConnectedAtMs ?? 0}`
         if (this.syncedBootKey !== key) {
+          this.resetSnapshots()
           this.syncedBootKey = key
-          this.snapshotsByNode.clear()
           void this.pullSnapshot("local")
         }
       } else {
         this.syncedBootKey = null
-        this.snapshotsByNode.clear()
+        this.resetSnapshots()
       }
       this.emit()
     }
 
     const unsubConn = ctx.backend.subscribeConnection(onBackendChange)
-    const unsubTopic = ctx.backend.subscribeTopic(FLEET_TOPIC, () => void this.pullSnapshot("local"))
+    const unsubTopic = ctx.backend.subscribeTopic(FLEET_TOPIC, () => {
+      if (this.pendingReads.has("local")) this.refreshAfterRead.add("local")
+      else void this.pullSnapshot("local")
+    })
     onBackendChange()
 
     ctx.on?.("backend/account-switched", () => {
-      this.epoch++
+      this.resetSnapshots()
       this.syncedBootKey = null
-      this.snapshotsByNode.clear()
       this.fleetTrafficState = null
       this.hubState = DEFAULT_HUB
-      this.machineList = SELF_ONLY
       this.emit()
       onBackendChange()
     })
 
     ctx.effect(
       () => () => {
-        this.epoch++
+        this.resetSnapshots()
         unsubConn()
         unsubTopic()
       },
@@ -125,6 +131,26 @@ export class LoomnetFleetService extends Service implements LoomnetService {
     return this.ctx.backend.transport.client(LoomNetRpcService)
   }
 
+  async hostEnvironment(nodeId: string, signal: AbortSignal) {
+    const clean = this.normNode(nodeId)
+    const client = this.ctx.backend.transport.client(KernelHostService)
+    const res = await client.getHostEnvironment(
+      create(GetHostEnvironmentRequestSchema, {
+        target: create(NodeTargetSchema, { nodeId: clean }),
+      }),
+      { headers: this.nodeHeaders(clean), signal }
+    )
+    return res.snapshot
+  }
+
+  private resetSnapshots(): void {
+    this.epoch++
+    this.snapshotsByNode.clear()
+    this.pendingReads.clear()
+    this.refreshAfterRead.clear()
+    this.machineList = SELF_ONLY
+  }
+
   private emit(): void {
     for (const fn of [...this.listeners]) fn()
   }
@@ -148,6 +174,7 @@ export class LoomnetFleetService extends Service implements LoomnetService {
         lastError: snap.hub.lastError || undefined,
       }
     }
+    const outbound = new Map(snap.outboundEdges.map((edge) => [edge.toNodeId, edge]))
     const mapped: LoomMachine[] = snap.machines.map((m) => ({
       id: m.id,
       canonicalId: m.canonicalId || undefined,
@@ -155,7 +182,7 @@ export class LoomnetFleetService extends Service implements LoomnetService {
       role: m.role,
       os: m.os,
       isSelf: m.isSelf,
-      online: m.online,
+      online: canAccessMachine(m, outbound.get(m.id)),
       isolated: m.isolated,
       transport: mapProtoTransport(m.transport),
       statusText: m.statusText,
@@ -181,7 +208,23 @@ export class LoomnetFleetService extends Service implements LoomnetService {
   private async pullSnapshot(nodeId = "local"): Promise<void> {
     if (!this.isConnectV1()) return
     const clean = this.normNode(nodeId)
+    const pending = this.pendingReads.get(clean)
+    if (pending) return pending
+    const read = this.readSnapshot(clean)
+    this.pendingReads.set(clean, read)
+    try {
+      await read
+    } finally {
+      if (this.pendingReads.get(clean) === read) {
+        this.pendingReads.delete(clean)
+        if (this.refreshAfterRead.delete(clean)) void this.pullSnapshot(clean)
+      }
+    }
+  }
+
+  private async readSnapshot(clean: string): Promise<void> {
     const epoch = this.epoch
+    const previous = this.snapshotsByNode.get(clean)
     try {
       const res = await this.rpc().getFleetSnapshot(
         create(GetFleetSnapshotRequestSchema, {
@@ -189,7 +232,7 @@ export class LoomnetFleetService extends Service implements LoomnetService {
         }),
         { headers: this.nodeHeaders(clean) }
       )
-      if (this.epoch !== epoch) return
+      if (this.epoch !== epoch || this.snapshotsByNode.get(clean) !== previous) return
       this.applySnapshot(clean, res.snapshot)
     } catch (err) {
       if (this.epoch !== epoch) return
@@ -285,15 +328,23 @@ export class LoomnetFleetService extends Service implements LoomnetService {
   }
 
   probeRoutes = async (machineId = "", nodeId = "local"): Promise<void> => {
+    await this.probe(machineId, nodeId, false)
+  }
+
+  reconnect = (machineId: string, nodeId: string) => this.probe(machineId, nodeId, true)
+
+  private async probe(machineId: string, nodeId: string, reconnect: boolean) {
     const clean = this.normNode(nodeId)
     const res = await this.rpc().probePeerRoutes(
       create(ProbePeerRoutesRequestSchema, {
         meta: this.cmdMeta(clean),
         machineId,
+        reconnect,
       }),
       { headers: this.nodeHeaders(clean) }
     )
     this.applySnapshot(clean, res.snapshot)
+    return res.reconnectRequested
   }
 
   setIsolation = async (

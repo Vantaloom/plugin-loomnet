@@ -203,8 +203,19 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 	defer checkInboundTick.Stop()
 	dialedAddrs := make(map[string]int64)
 
+	// 双方持续发送 UDP 探测包，但优先让一方建立 QUIC，避免刚交给首个 RPC
+	// 的连接马上被另一个方向替换。首轮握手没到时，另一方仍能用收到的地址反向拨号。
+	var reverseDial <-chan time.Time
+	hits := hitCh
+	if !preferOutboundDial(id.SPKIFingerprint, peerSPKI) {
+		hits = nil
+		reverseDial = time.After(500 * time.Millisecond)
+	}
 	for {
 		select {
+		case <-reverseDial:
+			reverseDial = nil
+			hits = hitCh
 		case <-ctx.Done():
 			if conn, sess := e.ActiveConn(peer.ID); conn != nil && sess != nil {
 				return &PunchResult{PeerID: peer.ID, StrategyUsed: sess.StrategyUsed, RemoteAddr: sess.RemoteAddr, RTTMs: sess.RTTMs}, nil
@@ -221,7 +232,7 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 				}, nil
 			}
 
-		case hit := <-hitCh:
+		case hit := <-hits:
 			if hit.remote == nil {
 				continue
 			}

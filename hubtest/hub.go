@@ -116,7 +116,7 @@ func Start(t *testing.T) *Hub {
 		f.Unlock()
 		_ = json.NewEncoder(w).Encode(list)
 	})
-	mux.HandleFunc("GET /api/machines/topology", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/machines/topology", func(w http.ResponseWriter, r *http.Request) {
 		if f.isExpired() {
 			http.Error(w, `{"error":"invalid or expired token"}`, http.StatusUnauthorized)
 			return
@@ -131,6 +131,9 @@ func Start(t *testing.T) *Hub {
 			out.Machines = append(out.Machines, m)
 		}
 		for _, e := range f.Edges {
+			if e.ID != "" && e.ID == r.Header.Get("X-Test-Stale-Grant") {
+				e.AuthState = "granted"
+			}
 			out.Edges = append(out.Edges, e)
 		}
 		f.Unlock()
@@ -155,7 +158,9 @@ func Start(t *testing.T) *Hub {
 		cur.Connected, cur.LastError = body.Connected, body.LastError
 		f.Edges[key] = cur
 		f.Unlock()
-		go f.Push(body.FromMachineID, Frame{Type: "directional-edge-updated", From: body.FromMachineID, To: body.ToMachineID})
+		if body.AuthState != "" {
+			go f.Push(body.FromMachineID, Frame{Type: "directional-edge-updated", From: body.FromMachineID, To: body.ToMachineID})
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"edge": cur})
 	})
 	mux.HandleFunc("POST /api/machines/public", func(w http.ResponseWriter, r *http.Request) {
@@ -244,9 +249,17 @@ func (f *Hub) Link(from, to, state string) {
 // Account 是账号插件：告诉多机互联登录了没有、Hub 在哪。
 type Account struct {
 	accountv1connect.UnimplementedAccountServiceHandler
-	mu        sync.Mutex
-	endpoint  string
-	signedOut bool
+	mu         sync.Mutex
+	endpoint   string
+	signedOut  bool
+	staleGrant string
+}
+
+// KeepGrant 在这一台电脑上保留旧授权，其他电脑仍读到 Hub 当前的状态。
+func (a *Account) KeepGrant(from, to string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.staleGrant = from + "->" + to
 }
 
 func (a *Account) ResolveInternalHubToken(context.Context, *connect.Request[accountv1.ResolveInternalHubTokenRequest]) (*connect.Response[accountv1.ResolveInternalHubTokenResponse], error) {
@@ -277,6 +290,11 @@ func (f *Hub) Kernel(t *testing.T, endpoint string, extra func(*http.ServeMux)) 
 		}
 		_ = json.NewDecoder(r.Body).Decode(&env)
 		req, _ := http.NewRequestWithContext(r.Context(), env.Method, f.URL+env.Path, strings.NewReader(string(env.Body)))
+		account.mu.Lock()
+		if account.staleGrant != "" {
+			req.Header.Set("X-Test-Stale-Grant", account.staleGrant)
+		}
+		account.mu.Unlock()
 		resp, err := f.Client().Do(req)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)

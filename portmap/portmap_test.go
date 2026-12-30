@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -128,9 +129,9 @@ func TestUPnPMapsTCP(t *testing.T) {
 }
 
 func TestAFailedRenewalKeepsTheLease(t *testing.T) {
-	answer := true
+	var offline atomic.Bool
 	addr := fakeRouter(t, func(p []byte) []byte {
-		if !answer || len(p) < 60 {
+		if offline.Load() || len(p) < 60 {
 			return nil
 		}
 		resp := append([]byte(nil), p...)
@@ -140,7 +141,7 @@ func TestAFailedRenewalKeepsTheLease(t *testing.T) {
 	})
 	pm := New(Options{Protocol: TCP, OverrideGatewayAddr: addr, OverrideSSDPAddr: "127.0.0.1:9"})
 	pm.AcquireOrRenew(t.Context(), 443, 443)
-	answer = false
+	offline.Store(true)
 	if st := pm.AcquireOrRenew(t.Context(), 443, 443); !st.Active || st.LastError == "" {
 		t.Fatalf("%+v", st)
 	}

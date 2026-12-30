@@ -175,16 +175,7 @@ func (h *Handler) syncTrustedPeersToTransportsAsync() {
 		records = append(records, peerTrustToProto(p))
 	}
 
-	h.tpMu.RLock()
-	provIDs := make([]string, 0, len(h.transportProviders))
-	for id, tp := range h.transportProviders {
-		if tp.summary.GetEnabled() {
-			provIDs = append(provIDs, id)
-		}
-	}
-	h.tpMu.RUnlock()
-
-	for _, pid := range provIDs {
+	for _, pid := range h.enabledProviders() {
 		go func(providerID string) {
 			sCtx, cancel := context.WithTimeout(h.rootCtx, 2*time.Second)
 			defer cancel()
@@ -195,6 +186,18 @@ func (h *Handler) syncTrustedPeersToTransportsAsync() {
 			}))
 		}(pid)
 	}
+}
+
+func (h *Handler) enabledProviders() []string {
+	h.tpMu.RLock()
+	defer h.tpMu.RUnlock()
+	ids := make([]string, 0, len(h.transportProviders))
+	for id, tp := range h.transportProviders {
+		if tp.summary.GetEnabled() {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (h *Handler) externalDirectNeighbors() []loomwire.TopologyNeighbor {

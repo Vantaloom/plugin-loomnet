@@ -1,6 +1,6 @@
 import * as React from "react"
 import { CheckIcon, CopyIcon, InfoIcon, KeyRoundIcon, LinkIcon } from "lucide-react"
-import type { LoomNetSnapshot } from "@vantaloom/contracts"
+import type { HostEnvironmentSnapshot, LoomNetSnapshot } from "@vantaloom/contracts"
 
 import { Button } from "@vantaloom/ui/components/button"
 import { Input } from "@vantaloom/ui/components/input"
@@ -31,6 +31,57 @@ function SettingsRow({
     >
       {children}
     </div>
+  )
+}
+
+function HostDetails({ targetNodeId, os }: { targetNodeId: string; os: string }) {
+  const _t = useT(NS)
+  const svc = useLoomnet()
+  const [host, setHost] = React.useState<HostEnvironmentSnapshot>()
+  const [error, setError] = React.useState("")
+
+  React.useEffect(() => {
+    if (!svc) return
+    const controller = new AbortController()
+    const { signal } = controller
+    svc.hostEnvironment(targetNodeId, signal).then(
+      (snapshot) => {
+        if (!signal.aborted) setHost(snapshot)
+      },
+      (err) => {
+        if (!signal.aborted) setError(problemText(err instanceof Error ? err.message : String(err)))
+      }
+    )
+    return () => controller.abort()
+  }, [svc, targetNodeId])
+
+  if (error) return <SettingsRow className="text-label text-destructive">{error}</SettingsRow>
+  if (!host) return null
+  const rows = [
+    [_t("identity.system"), [os, host.version].filter(Boolean).join(" · ")],
+    [_t("identity.user"), host.systemUser],
+    [_t("identity.home"), host.homeDir],
+    [_t("identity.root"), host.storageRoot],
+    [_t("identity.command"), host.pathRegistered ? _t("identity.registered") : _t("identity.unregistered")],
+    [_t("identity.autostart"), host.autostartEnabled ? _t("identity.enabled") : _t("identity.disabled")],
+  ]
+  return (
+    <>
+      {os.startsWith("linux/") && (
+        <div className="space-y-1 border-b border-border px-4 py-3 text-label text-muted-foreground">
+          <p>{_t("identity.linuxAccount")}</p>
+          <p>{_t("identity.linuxMigration")}</p>
+        </div>
+      )}
+      {rows.map(([label, value]) => (
+        <SettingsRow key={label}>
+          <span className="shrink-0 text-body text-foreground">{label}</span>
+          <span className="select-text break-all text-right font-mono text-label text-muted-foreground">
+            {value || _t("identity.unavailable")}
+          </span>
+        </SettingsRow>
+      ))}
+    </>
   )
 }
 
@@ -125,6 +176,8 @@ export function IdentityCard({ targetNodeId, snap }: { targetNodeId: string; sna
           className="h-8 w-64 text-body"
         />
       </SettingsRow>
+
+      {selfNode && <HostDetails key={targetNodeId} targetNodeId={targetNodeId} os={selfNode.os} />}
 
       <SettingsRow>
         <span className="text-body text-foreground">{_t("identity.nodeId")}</span>

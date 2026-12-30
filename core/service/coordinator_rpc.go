@@ -324,11 +324,20 @@ func (h *Handler) ProbePeerRoutes(
 	req *connect.Request[loomnetv1.ProbePeerRoutesRequest],
 ) (*connect.Response[loomnetv1.ProbePeerRoutesResponse], error) {
 	id := strings.TrimSpace(req.Msg.GetMachineId())
+	if req.Msg.GetReconnect() && id == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("请选择要重连的设备"))
+	}
 	h.refreshTransportProviders(ctx)
 	cur, _ := h.store.Get()
-	for _, p := range cur.Peers {
-		if id == "" || p.ID == id {
-			h.triggerAsyncProbe(p)
+	if req.Msg.GetReconnect() {
+		if err := h.requestReconnect(cur, id); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, p := range cur.Peers {
+			if id == "" || p.ID == id {
+				h.triggerAsyncProbe(p)
+			}
 		}
 	}
 	h.meshNode.BroadcastTopologyGossip(ctx, h.meshNode.AllDirectNeighbors())
@@ -342,7 +351,8 @@ func (h *Handler) ProbePeerRoutes(
 	}
 	h.publishFleetTopic()
 	return connect.NewResponse(&loomnetv1.ProbePeerRoutesResponse{
-		Peer:     target,
-		Snapshot: snap,
+		ReconnectRequested: req.Msg.GetReconnect(),
+		Peer:               target,
+		Snapshot:           snap,
 	}), nil
 }

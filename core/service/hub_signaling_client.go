@@ -21,6 +21,7 @@ import (
 	"vantaloom.dev/plugins/loomnet/reason"
 	accountv1 "vantaloom.dev/proto/gen/vantaloom/plugins/account/v1"
 	"vantaloom.dev/proto/gen/vantaloom/plugins/account/v1/accountv1connect"
+	loomnetv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1"
 	"vantaloom.dev/sdk/go/transport"
 )
 
@@ -297,6 +298,7 @@ func (h *Handler) hubSignalingLoop(ctx context.Context) {
 		backoff = time.Second
 		h.hubMu.Lock()
 		h.hubWS, h.lastCheckedMs = ws, time.Now().UnixMilli()
+		h.lastLinks, h.hubRetries = nil, nil
 		h.hubMu.Unlock()
 		h.hubState(true, hubURL, nil)
 		h.wakeHubReconcile()
@@ -328,6 +330,25 @@ func (h *Handler) receiveHubSignals(ctx context.Context, ws *websocket.Conn, hub
 			continue
 		}
 		switch sig.Type {
+		case "loom-retry":
+			if sig.To != hubID || sig.From == "" || sig.From == hubID {
+				continue
+			}
+			var hint struct{ Via string }
+			if json.Unmarshal(sig.Payload, &hint) != nil {
+				continue
+			}
+			h.hubMu.Lock()
+			if h.hubRetries == nil {
+				h.hubRetries = map[string]string{}
+			}
+			h.hubRetries[sig.From] = hint.Via
+			h.hubMu.Unlock()
+			h.wakeHubReconcile()
+		case "loom-refresh-relay":
+			if sig.To == hubID && sig.From == "" {
+				go h.retryProvider("public", &loomnetv1.ProbeTransportPeerRequest{Reconnect: true})
+			}
 		case "directional-access-request", "directional-edge-updated":
 			h.wakeHubReconcile()
 		case signalPunchOffer:

@@ -69,6 +69,7 @@ type handler struct {
 	dialing            map[string]bool
 	yielded            map[string]time.Time // 两边都有入口时，让对方先连的起始时间
 	failures           map[string]dialFailure
+	retry              chan struct{}
 	streams            map[string]*flow
 	handshakes         map[string]int64
 	traffic            *loomwire.TrafficTracker
@@ -87,6 +88,7 @@ func Mount(env plugin.RuntimeEnv, scope *plugin.Scope, mux *http.ServeMux) error
 		return err
 	}
 	h := newHandler(scope.Context(), env)
+	h.retry = make(chan struct{}, 1)
 	h.store = store
 	h.coordinator = env.CapabilityClient("loomnet")
 	h.proxy = egress.Default(env)
@@ -156,6 +158,7 @@ func (h *handler) loop() {
 		case <-h.ctx.Done():
 			return
 		case <-ticker.C:
+		case <-h.retry:
 		}
 	}
 }

@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  type HostEnvironmentSnapshot,
   type LoomCandidateRoute,
   type LoomNetSnapshot,
   type LoomTrafficStats,
@@ -52,12 +53,14 @@ export interface LoomnetService {
   fleetTraffic(): LoomTrafficStats | null
   live(): boolean
   snapshot(nodeId?: string): LoomNetSnapshot | null
+  hostEnvironment(nodeId: string, signal: AbortSignal): Promise<HostEnvironmentSnapshot | undefined>
   refresh(nodeId?: string): Promise<void>
   updateSelfProfile(name: string, role?: string, nodeId?: string): Promise<void>
   generatePairingTicket(advertiseAddr?: string, nodeId?: string): Promise<string>
   connectPeerTicket(ticket: string, customName?: string, nodeId?: string): Promise<void>
   setRoutePreference(machineId: string, preference: string, nodeId?: string): Promise<void>
   probeRoutes(machineId?: string, nodeId?: string): Promise<void>
+  reconnect(machineId: string, nodeId: string): Promise<boolean>
   setIsolation(machineId: string, isolated: boolean, nodeId?: string): Promise<void>
   removePeer(machineId: string, nodeId?: string): Promise<void>
   requestDirectionalAccess(

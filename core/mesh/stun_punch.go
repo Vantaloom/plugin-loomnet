@@ -345,6 +345,11 @@ func (m *MeshNode) ensurePeerConnForQos(ctx context.Context, peerID string, urge
 		}
 		rtt := max(uint32(time.Since(t0).Milliseconds()), 1)
 		m.connMu.Lock()
+		if err := m.rootCtx.Err(); err != nil {
+			m.connMu.Unlock()
+			_ = conn.CloseWithError(0, "shutdown")
+			return nil, err
+		}
 		if raced, exists := pool[peerID]; exists && raced.Context().Err() == nil {
 			m.connMu.Unlock()
 			_ = conn.CloseWithError(0, "duplicate dial")

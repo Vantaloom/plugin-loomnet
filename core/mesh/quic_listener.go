@@ -342,8 +342,8 @@ func (m *MeshNode) Close() {
 	for _, uc := range m.peerUrgentConns {
 		_ = uc.CloseWithError(0, "shutdown")
 	}
-	m.peerConns = make(map[string]*quic.Conn)
-	m.peerUrgentConns = make(map[string]*quic.Conn)
+	clear(m.peerConns)
+	clear(m.peerUrgentConns)
 	m.connMu.Unlock()
 }
 

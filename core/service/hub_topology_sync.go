@@ -264,6 +264,7 @@ func (h *Handler) reconcileHubTopologyLocked(ctx context.Context) error {
 		h.syncTrustedPeersToTransportsAsync()
 		h.publishFleetTopic()
 	}
+	h.recoverHubLinks()
 	return nil
 }
 

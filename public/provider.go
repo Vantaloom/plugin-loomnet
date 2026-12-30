@@ -151,5 +151,17 @@ func (h *handler) ProbeTransportPeer(_ context.Context, r *connect.Request[v1.Pr
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if r.Msg.GetReconnect() {
+		// 仅跳过已知入口的等待。实际拨号仍由同步后的授权目录决定。
+		for id, p := range h.dir.Peers {
+			if id == r.Msg.GetViaMachineId() || (p.FP != "" && p.FP == r.Msg.GetSpkiFingerprint()) {
+				delete(h.failures, id)
+			}
+		}
+		select {
+		case h.retry <- struct{}{}:
+		default:
+		}
+	}
 	return connect.NewResponse(&v1.ProbeTransportPeerResponse{Reachable: len(h.choices(r.Msg.PeerId)) > 0}), nil
 }
