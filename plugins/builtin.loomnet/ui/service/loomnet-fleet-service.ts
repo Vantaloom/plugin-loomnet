@@ -5,6 +5,8 @@ import {
   DecideInboundAccessRequestSchema,
   GeneratePairingTicketRequestSchema,
   GetFleetSnapshotRequestSchema,
+  GetHostEnvironmentRequestSchema,
+  KernelHostService,
   LoomNetService as LoomNetRpcService,
   type LoomNetSnapshot,
   type LoomTrafficStats,
@@ -127,6 +129,18 @@ export class LoomnetFleetService extends Service implements LoomnetService {
 
   private rpc() {
     return this.ctx.backend.transport.client(LoomNetRpcService)
+  }
+
+  async hostEnvironment(nodeId: string, signal: AbortSignal) {
+    const clean = this.normNode(nodeId)
+    const client = this.ctx.backend.transport.client(KernelHostService)
+    const res = await client.getHostEnvironment(
+      create(GetHostEnvironmentRequestSchema, {
+        target: create(NodeTargetSchema, { nodeId: clean }),
+      }),
+      { headers: this.nodeHeaders(clean), signal }
+    )
+    return res.snapshot
   }
 
   private resetSnapshots(): void {
