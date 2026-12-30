@@ -112,7 +112,7 @@ export function DeviceConnectionsButton() {
             </PopoverTrigger>
           </ContextMenuTrigger>
         </Hint>
-        <ContextMenuContent className={MENU_CONTENT_CLASS}>
+        <ContextMenuContent menuTarget={{ kind: "loomnet.fleet" }} className={MENU_CONTENT_CLASS}>
           <ContextMenuItem onSelect={() => setOpen(true)}>
             <MonitorIcon />
             {_t("action.viewDevices")}
