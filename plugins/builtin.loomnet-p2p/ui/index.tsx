@@ -18,11 +18,14 @@ import { registerMessages, t } from "@vantaloom/plugin-sdk/shared/i18n"
 import { MESSAGES, NS } from "./i18n"
 import { LoomNetP2pPanel, LoomNetP2pStandalonePage } from "./panel"
 import { PUNCH_CHECK } from "./punch-check"
+import { LOOMNET_DIAGNOSTICS, type DiagnosticEntry } from "../../../ui/diagnostics"
+import { PUNCH_DIAGNOSTICS } from "./punch-diagnostics"
 
 export const inject = ["ui", "backend"]
 
 export function apply(ctx: Context): void {
   ctx.effect(() => registerMessages(NS, MESSAGES))
+  ctx.ui.contribute<DiagnosticEntry>(LOOMNET_DIAGNOSTICS, PUNCH_DIAGNOSTICS)
   ctx.ui.contribute<LoomnetCheckEntry>(LOOMNET_CHECKS, { ...PUNCH_CHECK, label: () => t(NS, "check.label") })
   ctx.ui.contribute<LoomnetTransportPanelEntry>(LOOMNET_TRANSPORT_PANELS, {
     id: "p2p",

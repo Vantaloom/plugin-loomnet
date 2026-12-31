@@ -20,6 +20,7 @@ import (
 )
 
 type PunchOptions struct {
+	Attempt              *Attempt
 	SessionID            string
 	HMACSecret           []byte
 	RemoteCapsule        SignedCapsule
@@ -117,9 +118,12 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 	}
 
 	primaryTargets, predictedTargets := buildPunchTargetWindows(opts.RemoteCapsule, opts.EnableIPv6)
+	opts.Attempt.Stage("probe")
+	opts.Attempt.targets(primaryTargets)
+	opts.Attempt.targets(predictedTargets)
 	hitCh := make(chan punchHit, 16)
 
-	unregPrimary := demux.RegisterPunchSession(opts.SessionID, opts.HMACSecret, func(remote *net.UDPAddr, _ bool) {
+	unregPrimary := demux.registerPunchSession(opts.SessionID, opts.HMACSecret, opts.Attempt, func(remote *net.UDPAddr, _ bool) {
 		strat := classifyHitStrategy(remote, opts.RemoteCapsule)
 		select {
 		case hitCh <- punchHit{remote: remote, strategy: strat}:
@@ -148,7 +152,9 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 	}()
 
 	// Wave 1 & 2: Micro-paced synchronized UDP hole punching on primary socket
+	punchWG.Add(1)
 	go func() {
+		defer punchWG.Done()
 		ticker := time.NewTicker(160 * time.Millisecond)
 		defer ticker.Stop()
 		sendWave := func() {
@@ -156,14 +162,14 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 				if punchCtx.Err() != nil {
 					return
 				}
-				_ = demux.SendPunchProbe(tgt.addr, opts.SessionID, opts.HMACSecret)
+				opts.sendProbe(demux, tgt.addr)
 				time.Sleep(1 * time.Millisecond)
 			}
 			for _, tgt := range predictedTargets {
 				if punchCtx.Err() != nil {
 					return
 				}
-				_ = demux.SendPunchProbe(tgt.addr, opts.SessionID, opts.HMACSecret)
+				opts.sendProbe(demux, tgt.addr)
 				time.Sleep(2 * time.Millisecond) // 2ms micro-pacing protects home NAT tables
 			}
 		}
@@ -252,10 +258,12 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 				tr = primaryTr
 			}
 
+			opts.Attempt.Stage("handshake")
 			dCtx, dCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 			t0 := time.Now()
 			conn, err := tr.Dial(dCtx, hit.remote, id.ClientTLSConfig(peerSPKI, loomwire.AlpnLoomNet), e.quicConfig())
 			dCancel()
+			opts.Attempt.dialResult(err)
 			if err != nil {
 				if auxTr != nil {
 					_ = auxTr.Close()
@@ -440,7 +448,7 @@ func (e *Engine) runBirthdayParadoxPool(
 					if ctx.Err() != nil {
 						return
 					}
-					_ = primaryDemux.SendPunchProbe(&net.UDPAddr{IP: rip, Port: port}, opts.SessionID, opts.HMACSecret)
+					opts.sendProbe(primaryDemux, &net.UDPAddr{IP: rip, Port: port})
 				}
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -464,7 +472,7 @@ func (e *Engine) runBirthdayParadoxPool(
 		aux.passes = e.passes
 		var handedOff atomic.Bool
 		var pendingHit atomic.Pointer[net.UDPAddr]
-		aux.RegisterPunchSession(opts.SessionID, opts.HMACSecret, func(remote *net.UDPAddr, _ bool) {
+		aux.registerPunchSession(opts.SessionID, opts.HMACSecret, opts.Attempt, func(remote *net.UDPAddr, _ bool) {
 			if handedOff.CompareAndSwap(false, true) {
 				pendingHit.Store(remote)
 				_ = aux.SetReadDeadline(time.Now())
@@ -499,7 +507,7 @@ func (e *Engine) runBirthdayParadoxPool(
 			}
 		}(aux)
 
-		_ = aux.SendPunchProbe(coneTarget, opts.SessionID, opts.HMACSecret)
+		opts.sendProbe(aux, coneTarget)
 		time.Sleep(3 * time.Millisecond)
 	}
 
@@ -514,7 +522,7 @@ func (e *Engine) runBirthdayParadoxPool(
 				if ctx.Err() != nil {
 					return
 				}
-				_ = aux.SendPunchProbe(coneTarget, opts.SessionID, opts.HMACSecret)
+				opts.sendProbe(aux, coneTarget)
 			}
 		}
 	}

@@ -18,7 +18,7 @@ import (
 	"vantaloom.dev/sdk/go/node"
 )
 
-func (e *Engine) RoundTripPeer(ctx context.Context, peerID string, qos commonv1.QosTier, req *http.Request) (*http.Response, error) {
+func (e *Engine) RoundTripPeer(ctx context.Context, peerID string, qos commonv1.QosTier, req *http.Request) (response *http.Response, err error) {
 	peer, ok := e.TrustedPeerByID(peerID)
 	if !ok || !peer.OutboundAllowed() {
 		e.traffic.RecordError(peerID)
@@ -28,6 +28,9 @@ func (e *Engine) RoundTripPeer(ctx context.Context, peerID string, qos commonv1.
 	if conn == nil {
 		e.traffic.RecordError(peerID)
 		return nil, delivery.NotSent(node.ErrNodeOffline)
+	}
+	if e.beginFirstRequest(session) {
+		defer func() { e.finishFirstRequest(session, err) }()
 	}
 	if err := session.beat.Ready(ctx); err != nil {
 		e.traffic.RecordError(peerID)
@@ -145,6 +148,7 @@ func (e *Engine) registerSession(peer TrustedPeer, conn *quic.Conn, outbound boo
 		session.RemoteAddr = addr.String()
 	}
 	e.sessions[peer.ID] = session
+	e.watchSession(session)
 	e.sessMu.Unlock()
 
 	if old != nil && old.conn != nil {

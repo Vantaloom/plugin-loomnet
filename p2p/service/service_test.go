@@ -104,31 +104,31 @@ func TestStunMultiWitnessNatAndCgnatClassification(t *testing.T) {
 	now := time.Now().UnixMilli()
 
 	// 1. Open Internet
-	openProf := p2p.ClassifyWitnessSamples([]p2p.WitnessObservation{{IP: "198.51.100.10", Port: 48000}, {IP: "198.51.100.10", Port: 48000}}, 48000, []string{"198.51.100.10"}, false, true, nil, nil, now)
+	openProf := p2p.ClassifyWitnessSamples([]p2p.WitnessObservation{{IP: "198.51.100.10", Port: 48000}, {IP: "198.51.100.10", Port: 48000}}, 48000, []string{"198.51.100.10"}, true, nil, nil, now)
 	if openProf.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_OPEN_INTERNET {
 		t.Fatalf("expected OPEN_INTERNET, got %v", openProf.GetBehavior())
 	}
 
 	// 2. Endpoint-Independent Cone
-	coneProf := p2p.ClassifyWitnessSamples([]p2p.WitnessObservation{{IP: "203.0.113.5", Port: 61000}, {IP: "203.0.113.5", Port: 61000}}, 48000, []string{"192.168.1.20"}, false, false, nil, nil, now)
+	coneProf := p2p.ClassifyWitnessSamples([]p2p.WitnessObservation{{IP: "203.0.113.5", Port: 61000}, {IP: "203.0.113.5", Port: 61000}}, 48000, []string{"192.168.1.20"}, false, nil, nil, now)
 	if coneProf.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_ENDPOINT_INDEPENDENT_CONE {
 		t.Fatalf("expected EIM_CONE, got %v", coneProf.GetBehavior())
 	}
 
 	// 3. Easy Symmetric Linear Delta (Δ = +2)
-	linProf := p2p.ClassifyWitnessSamples([]p2p.WitnessObservation{{IP: "203.0.113.5", Port: 41002}, {IP: "203.0.113.5", Port: 41004}, {IP: "203.0.113.5", Port: 41006}}, 48000, []string{"192.168.1.20"}, false, false, nil, nil, now)
+	linProf := p2p.ClassifyWitnessSamples([]p2p.WitnessObservation{{IP: "203.0.113.5", Port: 41002}, {IP: "203.0.113.5", Port: 41004}, {IP: "203.0.113.5", Port: 41006}}, 48000, []string{"192.168.1.20"}, false, nil, nil, now)
 	if linProf.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_EASY_SYMMETRIC_LINEAR || linProf.GetPortDeltaStep() != 2 {
 		t.Fatalf("expected EASY_SYMMETRIC_LINEAR step=2, got %v step=%d", linProf.GetBehavior(), linProf.GetPortDeltaStep())
 	}
 
 	// 4. CGNAT PBA/64 block detection
-	pbaProf := p2p.ClassifyWitnessSamples([]p2p.WitnessObservation{{IP: "100.64.12.9", Port: 12804}, {IP: "100.64.12.9", Port: 12849}}, 48000, []string{"100.64.12.9"}, true, false, nil, nil, now)
+	pbaProf := p2p.ClassifyWitnessSamples([]p2p.WitnessObservation{{IP: "100.64.12.9", Port: 12804}, {IP: "100.64.12.9", Port: 12849}}, 48000, []string{"100.64.12.9"}, false, nil, nil, now)
 	if pbaProf.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_CGNAT_PBA || !pbaProf.GetCgnatDetected() || pbaProf.GetPbaBlockSize() != 64 {
 		t.Fatalf("expected CGNAT_PBA/64, got %+v", pbaProf)
 	}
 
 	// 5. Hard Symmetric
-	hardProf := p2p.ClassifyWitnessSamples([]p2p.WitnessObservation{{IP: "203.0.113.5", Port: 14000}, {IP: "203.0.113.5", Port: 53911}}, 48000, []string{"192.168.1.20"}, false, false, nil, nil, now)
+	hardProf := p2p.ClassifyWitnessSamples([]p2p.WitnessObservation{{IP: "203.0.113.5", Port: 14000}, {IP: "203.0.113.5", Port: 53911}}, 48000, []string{"192.168.1.20"}, false, nil, nil, now)
 	if hardProf.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_HARD_SYMMETRIC {
 		t.Fatalf("expected HARD_SYMMETRIC, got %v", hardProf.GetBehavior())
 	}

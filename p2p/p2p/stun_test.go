@@ -7,6 +7,15 @@ import (
 	loomnetp2pv1 "vantaloom.dev/proto/gen/vantaloom/plugins/loomnet_p2p/v1"
 )
 
+func TestSharedAdapterDoesNotImplyCarrierNAT(t *testing.T) {
+	mapping := WitnessObservation{IP: "203.0.113.5", Port: 61000}
+	candidates := []string{"100.64.0.2:48000"}
+	prof := ClassifyWitnessSamples([]WitnessObservation{mapping, mapping}, 48000, []string{"100.64.0.2"}, false, candidates, nil, 1000)
+	if prof.CgnatDetected || prof.Behavior != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_ENDPOINT_INDEPENDENT_CONE || !slices.Equal(prof.LocalCandidates, candidates) {
+		t.Fatal(prof)
+	}
+}
+
 func TestDefaultStunServersAndValidation(t *testing.T) {
 	for _, s := range []string{
 		"stun.douyucdn.cn:18000",
@@ -50,7 +59,7 @@ func TestClassifyWitnessSamplesSplitTunnelVsMultiIPCarrierSymmetric(t *testing.T
 		{IP: "203.0.113.8", Port: 54321, RttMs: 60},
 		{IP: "198.51.100.99", Port: 38912, RttMs: 1180},
 	}
-	prof := ClassifyWitnessSamples(splitObs, 49152, []string{"192.168.1.5"}, false, false, nil, nil, 1000)
+	prof := ClassifyWitnessSamples(splitObs, 49152, []string{"192.168.1.5"}, false, nil, nil, 1000)
 	if prof.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_ENDPOINT_INDEPENDENT_CONE {
 		t.Fatalf("split-tunnel EIM Cone misclassified as %v (%s)", prof.GetBehavior(), prof.GetBehaviorLabel())
 	}
@@ -65,7 +74,7 @@ func TestClassifyWitnessSamplesSplitTunnelVsMultiIPCarrierSymmetric(t *testing.T
 		{IP: "203.0.113.19", Port: 60112, RttMs: 0},
 		{IP: "203.0.113.19", Port: 60112, RttMs: 14},
 	}
-	hkProf := ClassifyWitnessSamples(hkSplitObs, 49152, []string{"192.168.1.5"}, false, false, nil, nil, 1000)
+	hkProf := ClassifyWitnessSamples(hkSplitObs, 49152, []string{"192.168.1.5"}, false, nil, nil, 1000)
 	if hkProf.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_ENDPOINT_INDEPENDENT_CONE {
 		t.Fatalf("low-RTT HK split-tunnel Cone misclassified as %v (%s)", hkProf.GetBehavior(), hkProf.GetBehaviorLabel())
 	}
@@ -79,7 +88,7 @@ func TestClassifyWitnessSamplesSplitTunnelVsMultiIPCarrierSymmetric(t *testing.T
 		{IP: "192.0.2.5", Port: 41203, RttMs: 15},
 		{IP: "192.0.2.9", Port: 58911, RttMs: 17},
 	}
-	symProf := ClassifyWitnessSamples(cloudSym, 50000, []string{"172.31.10.5"}, false, false, nil, nil, 1000)
+	symProf := ClassifyWitnessSamples(cloudSym, 50000, []string{"172.31.10.5"}, false, nil, nil, 1000)
 	if symProf.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_HARD_SYMMETRIC {
 		t.Fatalf("multi-IP cloud Hard Symmetric misclassified as %v", symProf.GetBehavior())
 	}

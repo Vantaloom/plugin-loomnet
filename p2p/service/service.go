@@ -92,6 +92,7 @@ type Handler struct {
 	selfRole      string
 	pendingOffers map[string]pendingOfferRecord // sessionID -> pending offer
 	punches       map[string]*punchState
+	attempts      []peerAttempt
 	punchSlots    chan struct{} // 同时打几个洞，多了家用路由器记不过来
 	punchWake     chan struct{}
 }
@@ -259,6 +260,7 @@ func (h *Handler) backgroundLoop(ctx context.Context) {
 		case <-ticker.C:
 			ticks++
 			h.gcExpiredOffers()
+			h.expireAttempts()
 			h.mu.RLock()
 			needID := h.identity == nil
 			hasPendingOffers := len(h.pendingOffers) > 0
@@ -326,11 +328,10 @@ func (h *Handler) buildP2PSnapshot() *loomnetp2pv1.P2PSnapshot {
 	}
 	prof := h.engine.CachedNAT()
 	if prof == nil {
-		cands, cg, v6, _ := p2p.CollectLocalP2PCandidates(port, cur.EnableIPv6)
+		cands, v6, _ := p2p.CollectLocalP2PCandidates(port, cur.EnableIPv6)
 		prof = &loomnetp2pv1.NatProfile{
 			Behavior:         loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_UNSPECIFIED,
 			BehaviorLabel:    "待探测",
-			CgnatDetected:    cg,
 			Ipv6GuaAvailable: v6,
 			LocalCandidates:  cands,
 		}
@@ -362,14 +363,19 @@ func (h *Handler) buildP2PSnapshot() *loomnetp2pv1.P2PSnapshot {
 	}
 }
 
-func (h *Handler) GetP2PSnapshot(ctx context.Context, _ *connect.Request[loomnetp2pv1.GetP2PSnapshotRequest]) (*connect.Response[loomnetp2pv1.GetP2PSnapshotResponse], error) {
+func (h *Handler) GetP2PSnapshot(ctx context.Context, req *connect.Request[loomnetp2pv1.GetP2PSnapshotRequest]) (*connect.Response[loomnetp2pv1.GetP2PSnapshotResponse], error) {
 	h.mu.RLock()
 	needSync := h.identity == nil
 	h.mu.RUnlock()
 	if needSync {
 		_ = h.syncIdentityFromCoordinator(ctx)
 	}
-	return connect.NewResponse(&loomnetp2pv1.GetP2PSnapshotResponse{Snapshot: h.buildP2PSnapshot()}), nil
+	res := &loomnetp2pv1.GetP2PSnapshotResponse{Snapshot: h.buildP2PSnapshot()}
+	if id := req.Msg.GetDiagnosticsPeerId(); id != "" {
+		res.Diagnostics = h.peerDiagnostics(id)
+		res.Diagnostics.Sessions = h.engine.SessionEvidence(id)
+	}
+	return connect.NewResponse(res), nil
 }
 
 func (h *Handler) UpdateP2PConfig(ctx context.Context, req *connect.Request[loomnetp2pv1.UpdateP2PConfigRequest]) (*connect.Response[loomnetp2pv1.UpdateP2PConfigResponse], error) {

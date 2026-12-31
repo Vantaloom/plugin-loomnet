@@ -49,6 +49,7 @@ func (p TrustedPeer) TransitAllowed() bool {
 }
 
 type SessionState struct {
+	evidence            *loomnetp2pv1.P2PSessionEvidence // guarded by sessMu
 	PeerID              string
 	PeerName            string
 	SPKI                string
@@ -98,8 +99,9 @@ type Engine struct {
 	quicLn     *quic.Listener
 	listenPort uint32
 
-	sessMu   sync.Mutex
-	sessions map[string]*SessionState // peerID -> active/recent session
+	sessMu         sync.Mutex
+	closedSessions []closedSession
+	sessions       map[string]*SessionState // peerID -> active/recent session
 
 	quarantineMu       sync.Mutex
 	offerAcceptUntilMs int64

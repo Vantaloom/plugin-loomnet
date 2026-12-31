@@ -27,8 +27,9 @@ type stunReply struct {
 }
 
 type punchHandler struct {
-	secret []byte
-	onHit  func(remote *net.UDPAddr, isAck bool)
+	attempt *Attempt
+	secret  []byte
+	onHit   func(remote *net.UDPAddr, isAck bool)
 }
 
 // DemuxPacketConn multiplexes a single OS `*net.UDPConn` across:
@@ -124,10 +125,14 @@ func verifyPunchPacket(pkt []byte, secret []byte) (op byte, ok bool) {
 }
 
 func (d *DemuxPacketConn) RegisterPunchSession(sessionID string, secret []byte, onHit func(remote *net.UDPAddr, isAck bool)) (unregister func()) {
+	return d.registerPunchSession(sessionID, secret, nil, onHit)
+}
+
+func (d *DemuxPacketConn) registerPunchSession(sessionID string, secret []byte, attempt *Attempt, onHit func(remote *net.UDPAddr, isAck bool)) (unregister func()) {
 	tag := deriveSessionTag(sessionID)
 	secCopy := append([]byte(nil), secret...)
 	d.punchMu.Lock()
-	d.punchSessions[tag] = punchHandler{secret: secCopy, onHit: onHit}
+	d.punchSessions[tag] = punchHandler{secret: secCopy, onHit: onHit, attempt: attempt}
 	d.punchMu.Unlock()
 	return func() {
 		d.punchMu.Lock()
@@ -254,15 +259,19 @@ func (d *DemuxPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 			d.punchMu.RUnlock()
 			if ok {
 				if op, valid := verifyPunchPacket(pkt, handler.secret); valid {
+					var ackErr error
 					if op == punchOpProbe && addr != nil {
 						ack := encodePunchPacket(punchOpAck, tag, handler.secret)
-						_, _ = d.send(ack, addr)
+						_, ackErr = d.send(ack, addr)
 					}
+					handler.attempt.received(addr, op, true, ackErr)
 					if handler.onHit != nil && addr != nil {
 						// Copy `addr` so caller owns an immutable `*net.UDPAddr`
 						ipCopy := append(net.IP(nil), addr.IP...)
 						handler.onHit(&net.UDPAddr{IP: ipCopy, Port: addr.Port, Zone: addr.Zone}, op == punchOpAck)
 					}
+				} else {
+					handler.attempt.received(addr, op, false, nil)
 				}
 			}
 			continue

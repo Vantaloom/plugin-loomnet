@@ -206,14 +206,14 @@ func IsGlobalUnicastIPv6(ip net.IP) bool {
 }
 
 // CollectLocalP2PCandidates enumerates local IPv4, CGNAT, and IPv6 GUA `host:port` candidates for hole punching.
-func CollectLocalP2PCandidates(port uint32, enableIPv6 bool) (candidates []string, hasCGNATLocal bool, hasIPv6GUA bool, localIPv4s []string) {
+func CollectLocalP2PCandidates(port uint32, enableIPv6 bool) (candidates []string, hasIPv6GUA bool, localIPv4s []string) {
 	if port == 0 {
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	portStr := strconv.FormatUint(uint64(port), 10)
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return nil, false, false, nil
+		return nil, false, nil
 	}
 	for _, ifc := range ifaces {
 		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
@@ -231,9 +231,6 @@ func CollectLocalP2PCandidates(port uint32, enableIPv6 bool) (candidates []strin
 			if v4 := ipNet.IP.To4(); v4 != nil {
 				if (v4[0] == 169 && v4[1] == 254) || (v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)) {
 					continue // skip APIPA link-local and 198.18.0.0/15 virtual TUN Fake-IP adapters
-				}
-				if IsCGNATIPv4(v4) {
-					hasCGNATLocal = true
 				}
 				s := v4.String()
 				if !slices.Contains(localIPv4s, s) {
@@ -253,7 +250,7 @@ func CollectLocalP2PCandidates(port uint32, enableIPv6 bool) (candidates []strin
 			}
 		}
 	}
-	return candidates, hasCGNATLocal, hasIPv6GUA, localIPv4s
+	return candidates, hasIPv6GUA, localIPv4s
 }
 
 // ProbeAndClassifyNAT queries multiple STUN witnesses concurrently over `demux` (the actual QUIC UDP socket!)
@@ -263,7 +260,7 @@ func ProbeAndClassifyNAT(ctx context.Context, demux *DemuxPacketConn, localPort 
 	if len(servers) == 0 {
 		servers = DefaultStunServers
 	}
-	localCands, localCGNAT, hasIPv6GUA, localIPv4s := CollectLocalP2PCandidates(localPort, enableIPv6)
+	localCands, hasIPv6GUA, localIPv4s := CollectLocalP2PCandidates(localPort, enableIPv6)
 	nowMs := time.Now().UnixMilli()
 
 	samples := make([]*loomnetp2pv1.StunWitnessSample, len(servers))
@@ -307,5 +304,5 @@ func ProbeAndClassifyNAT(ctx context.Context, demux *DemuxPacketConn, localPort 
 		}
 	}
 
-	return ClassifyWitnessSamples(valid, localPort, localIPv4s, localCGNAT, hasIPv6GUA, localCands, samples, nowMs)
+	return ClassifyWitnessSamples(valid, localPort, localIPv4s, hasIPv6GUA, localCands, samples, nowMs)
 }

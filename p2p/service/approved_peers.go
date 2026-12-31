@@ -62,7 +62,7 @@ func (h *Handler) connectApprovedPeers(ctx context.Context) {
 		wanted[id] = true
 		if h.beginPunch(id, network, false) {
 			go func() {
-				_, _ = h.connectPeer(h.rootCtx, id) // 结果记在 punchState 里
+				_, _ = h.connectPeer(h.rootCtx, id, false) // 结果记在 punchState 里
 			}()
 		}
 	}
@@ -105,10 +105,12 @@ func wantsPunch(edge *loomnetv1.LoomDirectionalEdge, preference string) bool {
 }
 
 // connectPeer 打一次洞并记下结果。
-func (h *Handler) connectPeer(ctx context.Context, id string) (*p2p.PunchResult, error) {
+func (h *Handler) connectPeer(ctx context.Context, id string, manual bool) (*p2p.PunchResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, punchAttempt)
 	defer cancel()
-	res, punched, err := h.punchPeer(ctx, id)
+	attempt := h.startAttempt(id, false, manual)
+	res, punched, err := h.punchPeer(ctx, id, attempt)
+	attempt.Finish(res, err)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err == nil {
@@ -132,23 +134,29 @@ func (h *Handler) connectPeer(ctx context.Context, id string) (*p2p.PunchResult,
 	return nil, err
 }
 
-func (h *Handler) punchPeer(ctx context.Context, id string) (res *p2p.PunchResult, punched bool, err error) {
+func (h *Handler) punchPeer(ctx context.Context, id string, attempt *p2p.Attempt) (res *p2p.PunchResult, punched bool, err error) {
+	attempt.Stage("queue")
 	select {
 	case h.punchSlots <- struct{}{}:
 		defer func() { <-h.punchSlots }()
 	case <-ctx.Done():
 		return nil, false, reason.New(reason.DirectFailed, "前面还有别的设备在连")
 	}
+	attempt.Stage("coordinator")
 	cli := h.coordinatorClient()
 	if cli == nil || !h.syncIdentityFromCoordinator(ctx) {
 		return nil, false, reason.New(reason.DirectFailed, "多机互联插件没有运行")
 	}
+	attempt.Stage("authorization")
 	peer, ok := h.engine.TrustedPeerByID(id)
 	if !ok || !peer.OutboundAllowed() {
 		return nil, false, reason.New(reason.AuthPending, "")
 	}
+	attempt.Stage("nat")
 	prof := h.ensureFreshNAT(ctx)
 	now := time.Now().UnixMilli()
+	attempt.Network(now, prof.GetBehavior(), 0)
+	attempt.Stage("offer")
 	h.mu.RLock()
 	identity, nodeID, name, role := h.identity, h.nodeID, h.selfName, h.selfRole
 	h.mu.RUnlock()
@@ -156,6 +164,7 @@ func (h *Handler) punchPeer(ctx context.Context, id string) (res *p2p.PunchResul
 	if err != nil {
 		return nil, false, reason.Wrap(reason.DirectFailed, err)
 	}
+	attempt.Stage("signal")
 	reply, err := cli.RelayP2PSignalingOverMesh(ctx, connect.NewRequest(&loomnetv1.RelayP2PSignalingOverMeshRequest{
 		TargetNodeId: id, SenderNodeId: nodeID, SenderSpki: identity.SPKIFingerprint, Kind: "offer", Capsule: capsule, SenderUnixMs: now,
 		Ed25519Signature: ed25519.Sign(identity.PrivateKey, meshEnvelopeSigningBytes(id, nodeID, identity.SPKIFingerprint, "offer", capsule, now)),
@@ -166,6 +175,7 @@ func (h *Handler) punchPeer(ctx context.Context, id string) (res *p2p.PunchResul
 	if !reply.Msg.GetAccepted() {
 		return nil, false, reason.FromText(reason.DirectFailed, reply.Msg.GetErrorMessage())
 	}
+	attempt.Stage("answer")
 	answer, err := p2p.ParseAndVerifyCapsule(reply.Msg.GetAnswerCapsule(), "answer", time.Now().UnixMilli())
 	if err != nil {
 		return nil, false, reason.Wrap(reason.DirectFailed, err)
@@ -178,16 +188,18 @@ func (h *Handler) punchPeer(ctx context.Context, id string) (res *p2p.PunchResul
 	}
 	pCtx, cancel := context.WithTimeout(ctx, punchWindow)
 	defer cancel()
-	res, err = h.engine.ExecuteHolePunch(pCtx, h.punchOptions(offer, *answer))
+	attempt.Network(now, prof.GetBehavior(), answer.NatBehavior)
+	res, err = h.engine.ExecuteHolePunch(pCtx, h.punchOptions(offer, *answer, attempt))
 	if err != nil {
 		return nil, true, punchProblem(prof.GetBehavior(), answer.NatBehavior, err)
 	}
 	return res, true, nil
 }
 
-func (h *Handler) punchOptions(offer, remote p2p.SignedCapsule) p2p.PunchOptions {
+func (h *Handler) punchOptions(offer, remote p2p.SignedCapsule, attempt *p2p.Attempt) p2p.PunchOptions {
 	cur, _ := h.store.Get()
 	return p2p.PunchOptions{
+		Attempt:   attempt,
 		SessionID: offer.SessionID, HMACSecret: p2p.DerivePunchHMACKey(offer.SessionID, offer.Card.SPKI, offer.PunchNonceHex),
 		RemoteCapsule: remote, EnableIPv6: cur.EnableIPv6, EnableBirthday: cur.EnableBirthdayParadox, BirthdaySocketBudget: cur.BirthdaySocketBudget,
 	}
@@ -223,7 +235,7 @@ func (h *Handler) PunchTrustedPeer(ctx context.Context, req *connect.Request[loo
 	if !h.beginPunch(id, h.engine.CachedNAT().GetMappedIpv4(), true) {
 		return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("正在连接这台设备"))
 	}
-	res, err := h.connectPeer(ctx, id)
+	res, err := h.connectPeer(ctx, id, true)
 	if err != nil {
 		return connect.NewResponse(&loomnetp2pv1.PunchTrustedPeerResponse{ErrorMessage: err.Error(), Snapshot: h.buildP2PSnapshot()}), nil
 	}
@@ -296,17 +308,24 @@ func (h *Handler) acceptOffer(ctx context.Context, env *loomnetv1.RelayP2PSignal
 		h.engine.DisconnectPeer(peer.ID)
 	}
 
+	attempt := h.startAttempt(peer.ID, true, false)
+	attempt.Stage("nat")
+	prof := h.ensureFreshNAT(ctx)
+	attempt.Network(env.GetSenderUnixMs(), prof.GetBehavior(), offer.NatBehavior)
+	attempt.Stage("answer")
 	answer, _, err := p2p.MintSignedCapsule(
 		identity, "answer", offer.SessionID, offer.PunchNonceHex, offer.Card.SPKI,
-		nodeID, name, role, h.ensureFreshNAT(ctx), h.engine.ListenPort(), now, offer.ExpiresUnixMs,
+		nodeID, name, role, prof, h.engine.ListenPort(), now, offer.ExpiresUnixMs,
 	)
 	if err != nil {
+		attempt.Finish(nil, err)
 		return "", reason.Wrap(reason.DirectFailed, err)
 	}
 	go func() {
 		pCtx, cancel := context.WithTimeout(h.rootCtx, punchWindow)
 		defer cancel()
-		_, _ = h.engine.ExecuteHolePunch(pCtx, h.punchOptions(*offer, *offer)) // 成败由发起的一端记录
+		res, err := h.engine.ExecuteHolePunch(pCtx, h.punchOptions(*offer, *offer, attempt))
+		attempt.Finish(res, err)
 	}()
 	return answer, nil
 }
