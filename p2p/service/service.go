@@ -431,8 +431,15 @@ func (h *Handler) UpdateP2PConfig(ctx context.Context, req *connect.Request[loom
 	}
 	h.engine.SetInitialPacketSize(updated.InitialMaxPacketSize)
 	if updated.Enabled {
-		_ = h.syncIdentityFromCoordinator(ctx)
-		_ = h.engine.Rebind(updated.ListenPort)
+		// 保存探测选项时保留承载现有会话的套接字。只有首次启用、
+		// 身份变化或端口不符时才需要启动新的监听器。
+		h.syncIdentityFromCoordinator(ctx)
+		port := h.engine.ListenPort()
+		if port == 0 || updated.ListenPort != 0 && port != updated.ListenPort {
+			if err := h.engine.Rebind(updated.ListenPort); err != nil {
+				return nil, connect.NewError(connect.CodeUnavailable, err)
+			}
+		}
 		h.engine.ProbeNAT(ctx, updated.StunServers, updated.EnableIPv6)
 	} else {
 		h.engine.Park()

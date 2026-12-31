@@ -22,6 +22,28 @@ import (
 	"vantaloom.dev/sdk/go/node"
 )
 
+func TestSavingP2PSettingsPreservesListener(t *testing.T) {
+	h, _ := testHandler(t, "a")
+	demux, tr, port := h.engine.PrimaryDemux()
+	cfg := h.buildP2PSnapshot().GetConfig()
+	cfg.EnableBirthdayParadox = !cfg.EnableBirthdayParadox
+	update := connect.NewRequest(&loomnetp2pv1.UpdateP2PConfigRequest{Config: cfg})
+	if _, err := h.UpdateP2PConfig(t.Context(), update); err != nil {
+		t.Fatal(err)
+	}
+	if d, transport, p := h.engine.PrimaryDemux(); d != demux || transport != tr || p != port {
+		t.Fatal("saving a probe preference replaced the shared QUIC listener")
+	}
+	cfg.Enabled = false
+	if _, err := h.UpdateP2PConfig(t.Context(), update); err != nil || h.engine.ListenPort() != 0 {
+		t.Fatalf("park: %v", err)
+	}
+	cfg.Enabled = true
+	if _, err := h.UpdateP2PConfig(t.Context(), update); err != nil || h.engine.ListenPort() == 0 {
+		t.Fatalf("resume: %v", err)
+	}
+}
+
 func mustTestIdentity(t *testing.T, nodeID string) *loomwire.Identity {
 	t.Helper()
 	seed := make([]byte, 32)
