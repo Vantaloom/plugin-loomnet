@@ -42,6 +42,11 @@ test("socket observations do not count as verified traffic from the peer", () =>
   assert.equal(latest().kind, "silent")
   window.socketPackets = 4
   assert.equal(latest().kind, "noPunch")
+  window.mappingCheck = "stable"
+  assert.equal(latest().kind, "stunOnly")
+  window.mappingCheck = "changed"
+  assert.equal(latest().kind, "mappingShift")
+  window.mappingCheck = "stable"
   window.punchPackets = window.unmatchedPackets = 1
   assert.equal(latest().kind, "probe")
   assert.equal(latest().totals?.received, 0)
@@ -60,7 +65,7 @@ test("report bounds and allowlists even unexpected provider fields", () => {
       sessions: [{ path: value, closeReason: value, firstRequestResult: value }],
       attempts: Array.from({ length: 100 }, () => ({
         outcome: value, stage: value, sendError: value, dialError: value, stageMs: { [value]: 1 },
-        probeWindow: { routeComparison: value, mappedDialError: value },
+        probeWindow: { routeComparison: value, mappedDialError: value, mappingCheck: value },
         paths: Array.from({ length: 100 }, () => ({ path: value })),
       })),
     },

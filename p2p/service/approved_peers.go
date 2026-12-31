@@ -220,18 +220,19 @@ func (h *Handler) punchPeer(ctx context.Context, id string, attempt *p2p.Attempt
 	pCtx, cancel := context.WithTimeout(ctx, punchWindow)
 	defer cancel()
 	attempt.Network(now, prof.GetBehavior(), answer.NatBehavior)
-	res, err = h.engine.ExecuteHolePunch(pCtx, h.punchOptions(offer, *answer, attempt))
+	res, err = h.engine.ExecuteHolePunch(pCtx, h.punchOptions(offer, *answer, prof, attempt))
 	if err != nil {
 		return nil, true, punchProblem(prof.GetBehavior(), answer.NatBehavior, err)
 	}
 	return res, true, nil
 }
 
-func (h *Handler) punchOptions(offer, remote p2p.SignedCapsule, attempt *p2p.Attempt) p2p.PunchOptions {
+func (h *Handler) punchOptions(offer, remote p2p.SignedCapsule, prof *loomnetp2pv1.NatProfile, attempt *p2p.Attempt) p2p.PunchOptions {
 	cur, _ := h.store.Get()
 	return p2p.PunchOptions{
-		Attempt:   attempt,
-		SessionID: offer.SessionID, HMACSecret: p2p.DerivePunchHMACKey(offer.SessionID, offer.Card.SPKI, offer.PunchNonceHex),
+		AdvertisedProfile: prof,
+		Attempt:           attempt,
+		SessionID:         offer.SessionID, HMACSecret: p2p.DerivePunchHMACKey(offer.SessionID, offer.Card.SPKI, offer.PunchNonceHex),
 		RemoteCapsule: remote, EnableIPv6: cur.EnableIPv6, EnableBirthday: cur.EnableBirthdayParadox, BirthdaySocketBudget: cur.BirthdaySocketBudget,
 	}
 }
@@ -355,7 +356,7 @@ func (h *Handler) acceptOffer(ctx context.Context, env *loomnetv1.RelayP2PSignal
 	go func() {
 		pCtx, cancel := context.WithTimeout(h.rootCtx, punchWindow)
 		defer cancel()
-		res, err := h.engine.ExecuteHolePunch(pCtx, h.punchOptions(*offer, *offer, attempt))
+		res, err := h.engine.ExecuteHolePunch(pCtx, h.punchOptions(*offer, *offer, prof, attempt))
 		attempt.Finish(res, err)
 	}()
 	return answer, nil

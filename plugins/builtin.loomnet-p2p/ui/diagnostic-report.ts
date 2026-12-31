@@ -30,6 +30,7 @@ function attempt(r: P2pAttempt) {
       predictedSent: w.predictedSent,
       predictedSendErrors: w.predictedSendErrors,
       hasMapping: w.hasMapping,
+      mappingCheck: w.mappingCheck ? category(w.mappingCheck, ["stable", "changed", "no-reply"]) : undefined,
       mappingAgeMs: w.mappingAgeMs,
       mappingChanged: w.mappingChanged,
       reachableWitnesses: w.reachableWitnesses,
@@ -109,6 +110,8 @@ export function lastPunch(report: ReturnType<typeof punchReport>) {
     else if (!totals.sent && totals.errors) kind = "sendFailed"
     else if (!totals.sent) kind = "noSend"
     else if (totals.received || totals.ack) kind = "verified"
+    else if (latest.probeWindow?.mappingCheck === "changed") kind = "mappingShift"
+    else if (latest.probeWindow?.mappingCheck === "stable" && !latest.probeWindow.punchPackets) kind = "stunOnly"
     else if (latest.probeWindow?.socketPackets === 0) kind = "silent"
     else if (latest.probeWindow?.punchPackets === 0) kind = "noPunch"
   }

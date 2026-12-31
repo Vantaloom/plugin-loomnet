@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -61,6 +62,30 @@ func (a *Attempt) Mapping(prof *pb.NatProfile, changed bool) {
 		}
 	}
 	a.record.ProbeWindow = w
+}
+
+func (a *Attempt) checkMapping(ctx context.Context, d *DemuxPacketConn, prof *pb.NatProfile) {
+	expected := net.JoinHostPort(prof.GetMappedIpv4(), strconv.Itoa(int(prof.GetMappedPort())))
+	for _, witness := range prof.GetWitnesses() {
+		if !witness.GetReachable() || witness.GetMappedAddr() != expected {
+			continue
+		}
+		addr, _, err := d.QuerySTUN(ctx, witness.GetStunServer())
+		if ctx.Err() != nil {
+			return
+		}
+		check := "no-reply"
+		if err == nil {
+			check = "changed"
+			if addr.String() == expected {
+				check = "stable"
+			}
+		}
+		a.mu.Lock()
+		a.record.ProbeWindow.MappingCheck = check
+		a.mu.Unlock()
+		return
+	}
 }
 
 func (a *Attempt) observeSocket(d *DemuxPacketConn, mapped *net.UDPAddr) {

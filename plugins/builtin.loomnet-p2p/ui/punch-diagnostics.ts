@@ -29,6 +29,7 @@ export const PUNCH_DIAGNOSTICS: DiagnosticEntry = {
             summary.push(t(NS, "diag.targets", { mapped: window.mappedSent, predicted: window.predictedSent }))
           }
           if (window.mappingChanged) summary.push(t(NS, "diag.remapped"))
+          if (window.mappingCheck === "no-reply") summary.push(t(NS, "diag.stunMiss"))
           if (window.routeComparison === "different-source") summary.push(t(NS, "diag.splitRoute"))
           if (window.mappedDialError) summary.push(t(NS, "diag.mappedFailed"))
           else if (window.mappedDial && latest.outcome === "success") summary.push(t(NS, "diag.mappedConnected"))

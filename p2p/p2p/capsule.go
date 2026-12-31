@@ -65,8 +65,8 @@ func randomHex(byteLen int) string {
 }
 
 // BuildCandidateList assembles deduplicated punch candidates ordered by priority:
-//  1. Global Unicast IPv6 (`[2001:...]:port`)
-//  2. Public STUN-mapped `mapped_ipv4:mapped_port`
+//  1. Primary STUN mapping, even when IPv6 candidates exceed the limit
+//  2. Global unicast IPv6 and additional witness mappings
 //  3. Local LAN / CGNAT `100.64.0.0/10` hairpin candidates
 func BuildCandidateList(prof *loomnetp2pv1.NatProfile, localPort uint32) []string {
 	var out []string
@@ -80,15 +80,13 @@ func BuildCandidateList(prof *loomnetp2pv1.NatProfile, localPort uint32) []strin
 		}
 	}
 	if prof != nil {
-		// 1. IPv6 GUA candidates first
+		if prof.GetMappedIpv4() != "" && prof.GetMappedPort() > 0 {
+			add(net.JoinHostPort(prof.GetMappedIpv4(), strconv.FormatUint(uint64(prof.GetMappedPort()), 10)))
+		}
 		for _, lc := range prof.GetLocalCandidates() {
 			if strings.HasPrefix(lc, "[") {
 				add(lc)
 			}
-		}
-		// 2. Public STUN-mapped IPv4:Port (primary + all distinct multi-IP NAT witness mappings!)
-		if prof.GetMappedIpv4() != "" && prof.GetMappedPort() > 0 {
-			add(net.JoinHostPort(prof.GetMappedIpv4(), strconv.FormatUint(uint64(prof.GetMappedPort()), 10)))
 		}
 		for _, w := range prof.GetWitnesses() {
 			if w.GetReachable() && w.GetMappedAddr() != "" {

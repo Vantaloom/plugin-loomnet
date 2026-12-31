@@ -20,6 +20,7 @@ import (
 )
 
 type PunchOptions struct {
+	AdvertisedProfile    *loomnetp2pv1.NatProfile
 	Attempt              *Attempt
 	SessionID            string
 	HMACSecret           []byte
@@ -152,6 +153,19 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 		}
 		auxMu.Unlock()
 	}()
+
+	// 同一时间、同一端口重测刚才确实返回该映射的 STUN，区分
+	// “主端口完全收不到包”和“主端口能收回包，但等不到对端”。
+	if opts.Attempt != nil && opts.AdvertisedProfile.GetMappedPort() != 0 {
+		punchWG.Go(func() {
+			select {
+			case <-punchCtx.Done():
+				return
+			case <-time.After(3 * time.Second):
+				opts.Attempt.checkMapping(punchCtx, demux, opts.AdvertisedProfile)
+			}
+		})
+	}
 
 	// Wave 1 & 2: Micro-paced synchronized UDP hole punching on primary socket
 	punchWG.Add(1)

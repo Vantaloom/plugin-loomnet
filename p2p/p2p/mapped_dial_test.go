@@ -3,6 +3,7 @@ package p2p
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -140,6 +141,21 @@ func TestSignedMappingConnectsWhenProbesAreFiltered(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || string(body) != "connected" {
 		t.Fatalf("first RPC failed: %q %v", body, err)
+	}
+}
+
+func TestManyIPv6CandidatesKeepMeasuredMapping(t *testing.T) {
+	profile := &pb.NatProfile{MappedIpv4: "203.0.113.9", MappedPort: 47000}
+	for i := 1; i <= 14; i++ {
+		profile.LocalCandidates = append(profile.LocalCandidates, fmt.Sprintf("[2001:db8::%x]:41000", i))
+	}
+	remote := SignedCapsule{
+		MappedIPv4: profile.MappedIpv4, MappedPort: profile.MappedPort,
+		Candidates: BuildCandidateList(profile, 41000),
+	}
+	primary, _ := buildPunchTargetWindows(remote, false)
+	if len(remote.Candidates) != 12 || mappedTarget(primary, remote) == nil {
+		t.Fatalf("IPv4-only peer lost the measured mapping: %v", remote.Candidates)
 	}
 }
 

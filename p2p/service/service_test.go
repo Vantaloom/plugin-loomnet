@@ -22,6 +22,41 @@ import (
 	"vantaloom.dev/sdk/go/node"
 )
 
+func TestSameSocketControlWithSilentPeer(t *testing.T) {
+	for _, result := range []string{"stable", "changed"} {
+		t.Run(result, func(t *testing.T) {
+			t.Parallel()
+			id, peer := mustTestIdentity(t, "a"), mustTestIdentity(t, "b")
+			engine := p2p.NewEngine(t.Context(), "", "", p2p.EngineCallbacks{})
+			defer engine.Close()
+			if err := engine.ConfigureIdentity(id, "a", "a", "p2p", 0); err != nil {
+				t.Fatal(err)
+			}
+			engine.UpsertTrustedPeer(p2p.TrustedPeer{ID: "b", SPKI: peer.SPKIFingerprint})
+			server := startMockStunServer(t, nil, nil)
+			prof := engine.ProbeNAT(t.Context(), []string{server}, false).CloneVT()
+			if result == "changed" {
+				prof.MappedPort = 1
+				prof.Witnesses[0].MappedAddr = "127.0.0.1:1"
+			}
+			attempt := p2p.NewAttempt(false, false)
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			// The mock STUN listener answers STUN but ignores custom probes.
+			res, err := engine.ExecuteHolePunch(ctx, p2p.PunchOptions{
+				AdvertisedProfile: prof, Attempt: attempt, SessionID: "control", HMACSecret: []byte("test"),
+				RemoteCapsule: p2p.SignedCapsule{Candidates: []string{server}, Card: loomwire.SignedNodeCard{SPKI: peer.SPKIFingerprint}},
+			})
+			attempt.Finish(res, err)
+			report := attempt.Snapshot()
+			if err == nil || report.ProbeWindow.GetMappingCheck() != result || report.ProbeWindow.GetStunPackets() == 0 ||
+				report.ProbeWindow.GetPunchPackets() != 0 || report.DialAttempts != 0 {
+				t.Fatalf("unexpected control evidence: %v", report)
+			}
+		})
+	}
+}
+
 func TestSavingP2PSettingsPreservesListener(t *testing.T) {
 	h, _ := testHandler(t, "a")
 	demux, tr, port := h.engine.PrimaryDemux()
