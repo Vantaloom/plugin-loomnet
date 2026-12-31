@@ -20,6 +20,7 @@ import (
 )
 
 type PunchOptions struct {
+	Retry                *RetrySocket
 	AdvertisedProfile    *loomnetp2pv1.NatProfile
 	Attempt              *Attempt
 	SessionID            string
@@ -72,6 +73,12 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 	e.mu.RUnlock()
 	if id == nil || demux == nil || primaryTr == nil {
 		return nil, errors.New("p2p hole punch: engine not initialized")
+	}
+	if opts.Retry != nil {
+		opts.EnableIPv6 = false
+		opts.EnableBirthday = false
+		demux, primaryTr = opts.Retry.demux, opts.Retry.tr
+		localProf = opts.AdvertisedProfile
 	}
 
 	peerSPKI := strings.ToLower(strings.TrimSpace(opts.RemoteCapsule.Card.SPKI))
@@ -171,6 +178,16 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 	punchWG.Add(1)
 	go func() {
 		defer punchWG.Done()
+		// Register the receiver immediately but give the initiator time to
+		// receive the signed answer and create its outbound mapping first.
+		if mapped != nil && !opts.Pairing && opts.RemoteCapsule.Kind == "offer" &&
+			isConeOrOpen(opts.RemoteCapsule.NatBehavior) && isConeOrOpen(opts.AdvertisedProfile.GetBehavior()) {
+			select {
+			case <-punchCtx.Done():
+				return
+			case <-time.After(750 * time.Millisecond):
+			}
+		}
 		ticker := time.NewTicker(160 * time.Millisecond)
 		defer ticker.Stop()
 		wave := 0
@@ -246,7 +263,7 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 	// 的连接马上被另一个方向替换。首轮握手没到时，另一方仍能用收到的地址反向拨号。
 	var reverseDial <-chan time.Time
 	hits := hitCh
-	if !preferOutboundDial(id.SPKIFingerprint, peerSPKI) {
+	if opts.Retry == nil && !preferOutboundDial(id.SPKIFingerprint, peerSPKI) {
 		hits = nil
 		reverseDial = time.After(500 * time.Millisecond)
 	}
@@ -338,6 +355,10 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 			continue
 		}
 		var auxClose func()
+		if opts.Retry != nil && hit.auxDemux == nil {
+			opts.Retry.handedOff = true
+			auxClose = sync.OnceFunc(opts.Retry.close)
+		}
 		if hit.auxDemux != nil {
 			auxMu.Lock()
 			winningAux = hit.auxDemux

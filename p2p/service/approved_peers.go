@@ -31,11 +31,12 @@ const (
 
 // punchState 是和一台批准过的设备自动直连的进度。
 type punchState struct {
-	busy     bool
-	failures int // 连续几次打过却不通
-	next     time.Time
-	network  string // 上次打洞时本机的网络，换了网络就马上重试
-	problem  error  // 最近一次没连上的原因，带编号
+	outboundFirst *p2p.RetryTarget
+	busy          bool
+	failures      int // 连续几次打过却不通
+	next          time.Time
+	network       string // 上次打洞时本机的网络，换了网络就马上重试
+	problem       error  // 最近一次没连上的原因，带编号
 }
 
 // connectApprovedPeers 给每条批准过、还没有直达线路的连线打洞。
@@ -97,6 +98,9 @@ func (h *Handler) beginPunch(id, network string, retry bool) bool {
 		return false
 	}
 	state.busy = true
+	if state.network != network {
+		state.outboundFirst = nil
+	}
 	if retry || state.network != network {
 		state.failures = 0
 		state.problem = nil
@@ -137,6 +141,11 @@ func (h *Handler) connectPeer(ctx context.Context, id string, manual bool) (*p2p
 	if punched {
 		state.failures++
 		wait = min(30*time.Second<<min(state.failures-1, 5), punchRetryMax)
+		if state.outboundFirst.Valid() {
+			// Recheck the route and grant while the signed mapping is fresh.
+			wait = 0
+			h.wakeAutoConnect()
+		}
 	} else {
 		state.failures = 0
 	}
@@ -178,20 +187,41 @@ func (h *Handler) punchPeer(ctx context.Context, id string, attempt *p2p.Attempt
 	if !ok || !peer.OutboundAllowed() {
 		return nil, false, reason.New(reason.AuthPending, "")
 	}
-	attempt.Stage("nat")
-	prof := h.punchProfile(ctx, attempt, manual)
 	h.mu.Lock()
+	var target *p2p.RetryTarget
 	if state := h.punches[id]; state != nil {
-		state.network = mappingKey(prof)
+		target, state.outboundFirst = state.outboundFirst, nil
 	}
 	h.mu.Unlock()
+	var retry *p2p.RetrySocket
+	var prof *loomnetp2pv1.NatProfile
+	port := h.engine.ListenPort()
+	if target.Valid() {
+		attempt.Stage("outboundFirst")
+		cur, _ := h.store.Get()
+		retry, prof, err = h.engine.OpenRetry(ctx, id, target, cur.StunServers)
+		if err != nil {
+			return nil, true, reason.Wrap(reason.DirectFailed, err)
+		}
+		defer retry.Release()
+		port = retry.Port()
+		attempt.Mapping(prof, mappingKey(h.engine.CachedNAT()) != mappingKey(prof))
+	} else {
+		attempt.Stage("nat")
+		prof = h.punchProfile(ctx, attempt, manual)
+		h.mu.Lock()
+		if state := h.punches[id]; state != nil {
+			state.network = mappingKey(prof)
+		}
+		h.mu.Unlock()
+	}
 	now := time.Now().UnixMilli()
 	attempt.Network(now, prof.GetBehavior(), 0)
 	attempt.Stage("offer")
 	h.mu.RLock()
 	identity, nodeID, name, role := h.identity, h.nodeID, h.selfName, h.selfRole
 	h.mu.RUnlock()
-	capsule, offer, err := p2p.MintSignedCapsule(identity, "offer", "", "", peer.SPKI, nodeID, name, role, prof, h.engine.ListenPort(), now, now+2*60*1000)
+	capsule, offer, err := p2p.MintSignedCapsule(identity, "offer", "", "", peer.SPKI, nodeID, name, role, prof, port, now, now+2*60*1000)
 	if err != nil {
 		return nil, false, reason.Wrap(reason.DirectFailed, err)
 	}
@@ -220,8 +250,18 @@ func (h *Handler) punchPeer(ctx context.Context, id string, attempt *p2p.Attempt
 	pCtx, cancel := context.WithTimeout(ctx, punchWindow)
 	defer cancel()
 	attempt.Network(now, prof.GetBehavior(), answer.NatBehavior)
-	res, err = h.engine.ExecuteHolePunch(pCtx, h.punchOptions(offer, *answer, prof, attempt))
+	opts := h.punchOptions(offer, *answer, prof, attempt)
+	opts.Retry = retry
+	res, err = h.engine.ExecuteHolePunch(pCtx, opts)
 	if err != nil {
+		if ctx.Err() == nil && pCtx.Err() == context.DeadlineExceeded {
+			next := opts.SilentRetry()
+			h.mu.Lock()
+			if state := h.punches[id]; state != nil {
+				state.outboundFirst = next
+			}
+			h.mu.Unlock()
+		}
 		return nil, true, punchProblem(prof.GetBehavior(), answer.NatBehavior, err)
 	}
 	return res, true, nil

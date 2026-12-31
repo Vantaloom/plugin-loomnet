@@ -53,7 +53,7 @@ func defaultPersistedP2pConfig() persistedP2pConfig {
 
 type pendingOfferRecord struct {
 	offer         p2p.SignedCapsule
-	hmacSecret    []byte
+	profile       *loomnetp2pv1.NatProfile
 	unregPrePunch func()
 	expiresUnixMs int64
 }

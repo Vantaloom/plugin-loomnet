@@ -224,11 +224,15 @@ func (h *Handler) SyncTrustedPeers(_ context.Context, req *connect.Request[loomn
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("restricted to builtin.loomnet"))
 	}
 	h.engine.SyncTrustedPeers(protoPeersToP2p(req.Msg.GetTrustedPeers()), req.Msg.GetSelfName(), req.Msg.GetSelfRole())
+	h.wakeAutoConnect()
+	return connect.NewResponse(&loomnetv1.SyncTrustedPeersResponse{}), nil
+}
+
+func (h *Handler) wakeAutoConnect() {
 	select {
-	case h.punchWake <- struct{}{}: // 可能刚批准了新的连线
+	case h.punchWake <- struct{}{}:
 	default:
 	}
-	return connect.NewResponse(&loomnetv1.SyncTrustedPeersResponse{}), nil
 }
 
 func (h *Handler) ProbeTransportPeer(_ context.Context, req *connect.Request[loomnetv1.ProbeTransportPeerRequest]) (*connect.Response[loomnetv1.ProbeTransportPeerResponse], error) {

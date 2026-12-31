@@ -57,6 +57,100 @@ func TestSameSocketControlWithSilentPeer(t *testing.T) {
 	}
 }
 
+func TestOutboundFirstRetryKeepsPrimaryMapping(t *testing.T) {
+	engine := p2p.NewEngine(t.Context(), "", "", p2p.EngineCallbacks{})
+	defer engine.Close()
+	var mu sync.Mutex
+	var sent []string
+	engine.PassUDP(func(dst *net.UDPAddr) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, dst.String())
+		return dst.IP.IsLoopback()
+	})
+	id := mustTestIdentity(t, "a")
+	if err := engine.ConfigureIdentity(id, "a", "a", "p2p", 0); err != nil {
+		t.Fatal(err)
+	}
+	remote, peer := testHandler(t, "b")
+	server := startMockStunServer(t, nil, nil)
+	profile := engine.ProbeNAT(t.Context(), []string{server}, false)
+	primary := engine.ListenPort()
+	const cone = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_ENDPOINT_INDEPENDENT_CONE
+	const mapped = "203.0.113.1:47000"
+	opts := p2p.PunchOptions{
+		Attempt: p2p.NewAttempt(false, false), SessionID: "first", HMACSecret: []byte("probe"),
+		AdvertisedProfile: profile,
+		RemoteCapsule: p2p.SignedCapsule{
+			Kind: "answer", NatBehavior: cone, Card: loomwire.SignedNodeCard{SPKI: peer.SPKIFingerprint},
+			MappedIPv4: "203.0.113.1", MappedPort: 47000, Candidates: []string{mapped},
+			ExpiresUnixMs: time.Now().Add(time.Minute).UnixMilli(),
+		},
+	}
+	engine.UpsertTrustedPeer(p2p.TrustedPeer{ID: "b", SPKI: peer.SPKIFingerprint})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	res, err := engine.ExecuteHolePunch(ctx, opts)
+	opts.Attempt.Finish(res, err)
+	target := opts.SilentRetry()
+	if err == nil || !target.Valid() {
+		t.Fatal("silent cone should allow an outbound-first retry")
+	}
+	engine.SyncTrustedPeers(nil, "", "")
+	if _, _, err := engine.OpenRetry(t.Context(), "b", target, []string{server}); err == nil {
+		t.Fatal("accepted revoked peer")
+	}
+	engine.UpsertTrustedPeer(p2p.TrustedPeer{ID: "b", SPKI: peer.SPKIFingerprint})
+	mu.Lock()
+	sent = nil
+	mu.Unlock()
+	retry, next, err := engine.OpenRetry(t.Context(), "b", target, []string{server})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retry.Release()
+	mu.Lock()
+	initial := append([]string(nil), sent...)
+	mu.Unlock()
+	if len(initial) < 2 || initial[0] != mapped || initial[1] != server {
+		t.Fatalf("expected signed mapping before STUN, got %v", initial)
+	}
+	if next.GetMappedPort() != retry.Port() || retry.Port() == primary ||
+		engine.ListenPort() != primary || engine.CachedNAT() != profile {
+		t.Fatal("retry must measure its own mapping and preserve the primary")
+	}
+	opts.Retry = retry
+	if opts.SilentRetry() != nil {
+		t.Fatal("a retry cannot schedule another fresh socket")
+	}
+
+	remote.engine.UpsertTrustedPeer(p2p.TrustedPeer{ID: "a", SPKI: id.SPKIFingerprint})
+	demux, _, _ := remote.engine.PrimaryDemux()
+	opts.SessionID, opts.HMACSecret = "second", []byte("new probe")
+	opts.AdvertisedProfile = next
+	opts.Attempt = p2p.NewAttempt(false, false)
+	addr := net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(remote.engine.ListenPort())}
+	opts.RemoteCapsule.Candidates = []string{addr.String()}
+	opts.RemoteCapsule.MappedIPv4 = addr.IP.String()
+	opts.RemoteCapsule.MappedPort = uint32(addr.Port)
+	unregister := demux.RegisterPunchSession(opts.SessionID, opts.HMACSecret, func(*net.UDPAddr, bool) {})
+	defer unregister()
+	second, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	if _, err := engine.ExecuteHolePunch(second, opts); err != nil {
+		t.Fatal(err)
+	}
+	retry.Release()
+	conn, _ := engine.ActiveConn("b")
+	if conn == nil || conn.LocalAddr().(*net.UDPAddr).Port != int(next.MappedPort) {
+		t.Fatal("winning connection did not keep the new socket")
+	}
+	engine.DisconnectPeer("b")
+	if engine.ListenPort() != primary || engine.CachedNAT() != profile {
+		t.Fatal("disconnecting retry disrupted primary listener")
+	}
+}
+
 func TestSavingP2PSettingsPreservesListener(t *testing.T) {
 	h, _ := testHandler(t, "a")
 	demux, tr, port := h.engine.PrimaryDemux()
@@ -312,6 +406,22 @@ func TestEndToEndStunDemuxSignedCapsuleHolePunchAndQuicRPC(t *testing.T) {
 	_ = respBA.Body.Close()
 	if !strings.Contains(string(bodyBA), "p2p-ok-from-NodeA-caller-node-p2p-b") {
 		t.Fatalf("unexpected B->A response body: %q", string(bodyBA))
+	}
+
+	// Both reports must identify the same offer even after a delayed answer.
+	outbound := hA.peerDiagnostics("node-p2p-b")
+	inbound := hB.peerDiagnostics("node-p2p-a")
+	for inbound.Connecting && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+		inbound = hB.peerDiagnostics("node-p2p-a")
+	}
+	if len(outbound.Attempts) != 1 || len(inbound.Attempts) != 1 {
+		t.Fatal("missing pairing diagnostics")
+	}
+	a, b := outbound.Attempts[0], inbound.Attempts[0]
+	if a.Inbound || !b.Inbound || !a.Manual || !b.Manual || a.OfferUnixMs == 0 || a.OfferUnixMs != b.OfferUnixMs ||
+		a.Stage != "connected" || b.Stage != "connected" || !a.ProbeWindow.GetHasMapping() || !b.ProbeWindow.GetHasMapping() {
+		t.Fatalf("incorrect pairing diagnostics: %v / %v", a, b)
 	}
 }
 

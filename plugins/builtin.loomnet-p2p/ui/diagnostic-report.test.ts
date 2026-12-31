@@ -53,6 +53,22 @@ test("socket observations do not count as verified traffic from the peer", () =>
   assert.equal(latest().latest?.probeWindow?.mappedSent, 9)
 })
 
+test("report separates standard STUN reachability without exposing custom servers or ports", () => {
+  const response = create(GetP2pSnapshotResponseSchema, {
+    snapshot: { natProfile: { witnesses: [
+      { stunServer: "one.invalid:3478" },
+      { stunServer: "two.invalid:3478" },
+      { stunServer: "one.invalid:41289", reachable: true },
+    ] } },
+  })
+  const report = punchReport(response, "peer")
+  assert.deepEqual(report.nat?.stunByPort, {
+    standard: { total: 2, reachable: 0 },
+    other: { total: 1, reachable: 1 },
+  })
+  assert.doesNotMatch(JSON.stringify(report), /invalid|41289/)
+})
+
 test("report bounds and allowlists even unexpected provider fields", () => {
   const value = "hidden-value"
   const response = create(GetP2pSnapshotResponseSchema, {

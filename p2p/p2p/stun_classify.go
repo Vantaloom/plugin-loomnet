@@ -184,7 +184,7 @@ func ClassifyWitnessSamples(
 		// A shared address on an unrelated adapter says nothing about the STUN
 		// route. A constant mapping also provides no evidence of a port block.
 		prof.Behavior = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_ENDPOINT_INDEPENDENT_CONE
-		prof.BehaviorLabel = "端点无关锥形 NAT (EIM Cone · 易穿透)"
+		prof.BehaviorLabel = "端点无关锥形 NAT (EIM Cone)"
 		return prof
 	}
 

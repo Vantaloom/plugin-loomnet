@@ -1,7 +1,7 @@
-import { NatBehaviorClass, type GetP2pSnapshotResponse, type P2pAttempt } from "@vantaloom/contracts"
+import { NatBehaviorClass, type GetP2pSnapshotResponse, type P2pAttempt, type StunWitnessSample } from "@vantaloom/contracts"
 import { category, reasonCode } from "../../../ui/diagnostics"
 
-const STAGES = ["queue", "coordinator", "authorization", "nat", "offer", "signal", "answer", "probe", "mappedDial", "handshake", "connected"]
+const STAGES = ["queue", "coordinator", "authorization", "nat", "outboundFirst", "offer", "signal", "answer", "probe", "mappedDial", "handshake", "connected"]
 const PATHS = ["loopback", "shared", "private", "public-v4", "public-v6", "other"]
 const ERRORS = ["failed", "timeout", "unreachable", "permission", "refused", "cancelled"]
 
@@ -51,6 +51,18 @@ function attempt(r: P2pAttempt) {
   }
 }
 
+// Only export counts. Custom server names and ports can identify a network.
+function stunByPort(witnesses: readonly StunWitnessSample[]) {
+  const standard = { total: 0, reachable: 0 }
+  const other = { total: 0, reachable: 0 }
+  for (const witness of witnesses) {
+    const group = witness.stunServer.endsWith(":3478") ? standard : other
+    group.total++
+    if (witness.reachable) group.reachable++
+  }
+  return { standard, other }
+}
+
 export function punchReport(response: GetP2pSnapshotResponse, peerId: string) {
   const { snapshot, diagnostics } = response
   const nat = snapshot?.natProfile
@@ -68,6 +80,7 @@ export function punchReport(response: GetP2pSnapshotResponse, peerId: string) {
       candidates: nat.localCandidates.length,
       witnesses: nat.witnesses.length,
       reachable: nat.witnesses.filter((w) => w.reachable).length,
+      stunByPort: stunByPort(nat.witnesses),
       mappings: new Set(nat.witnesses.filter((w) => w.reachable && w.mappedAddr).map((w) => w.mappedAddr)).size,
     } : null,
     session: session ? {
