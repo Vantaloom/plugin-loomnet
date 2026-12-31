@@ -9,8 +9,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -47,8 +49,10 @@ type DemuxPacketConn struct {
 	stunMu      sync.Mutex
 	stunWaiters map[[12]byte]chan stunReply
 
-	punchMu       sync.RWMutex
-	punchSessions map[[16]byte]punchHandler
+	punchMu        sync.RWMutex
+	punchSessions  map[[16]byte]punchHandler
+	traffic        socketTraffic
+	lastSTUNSource atomic.Pointer[netip.Addr]
 }
 
 var _ net.PacketConn = (*DemuxPacketConn)(nil)
@@ -219,6 +223,10 @@ func (d *DemuxPacketConn) QuerySTUN(ctx context.Context, serverHostPort string) 
 			if rep.err != nil {
 				return nil, 0, rep.err
 			}
+			if raddr.IP.To4() != nil {
+				source := routeSource(raddr)
+				d.lastSTUNSource.Store(&source)
+			}
 			return rep.mapped, max(1, uint32(time.Since(t0).Milliseconds())), nil
 		}
 	}
@@ -232,9 +240,11 @@ func (d *DemuxPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 			return n, addr, err
 		}
 		pkt := p[:n]
+		d.traffic.packets.Add(1)
 
 		// Branch 1: RFC 5389 STUN Binding Response
 		if IsStunPacket(pkt) {
+			d.traffic.stun.Add(1)
 			txID, mapped, pErr := ParseStunBindingResponse(pkt)
 			if pErr == nil {
 				d.stunMu.Lock()
@@ -251,28 +261,35 @@ func (d *DemuxPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		}
 
 		// Branch 2: HMAC-SHA256 authenticated `VTL3P2P1` hole-punch packet
-		if n == punchPacketBytes && bytes.Equal(pkt[0:8], []byte(PunchMagic)) {
+		if bytes.HasPrefix(pkt, []byte(PunchMagic)) {
+			d.traffic.punch.Add(1)
+			if n != punchPacketBytes {
+				d.traffic.malformed.Add(1)
+				continue
+			}
 			var tag [16]byte
 			copy(tag[:], pkt[9:25])
 			d.punchMu.RLock()
 			handler, ok := d.punchSessions[tag]
 			d.punchMu.RUnlock()
-			if ok {
-				if op, valid := verifyPunchPacket(pkt, handler.secret); valid {
-					var ackErr error
-					if op == punchOpProbe && addr != nil {
-						ack := encodePunchPacket(punchOpAck, tag, handler.secret)
-						_, ackErr = d.send(ack, addr)
-					}
-					handler.attempt.received(addr, op, true, ackErr)
-					if handler.onHit != nil && addr != nil {
-						// Copy `addr` so caller owns an immutable `*net.UDPAddr`
-						ipCopy := append(net.IP(nil), addr.IP...)
-						handler.onHit(&net.UDPAddr{IP: ipCopy, Port: addr.Port, Zone: addr.Zone}, op == punchOpAck)
-					}
-				} else {
-					handler.attempt.received(addr, op, false, nil)
+			if !ok {
+				d.traffic.unmatched.Add(1)
+				continue
+			}
+			if op, valid := verifyPunchPacket(pkt, handler.secret); valid {
+				var ackErr error
+				if op == punchOpProbe && addr != nil {
+					ack := encodePunchPacket(punchOpAck, tag, handler.secret)
+					_, ackErr = d.send(ack, addr)
 				}
+				handler.attempt.received(addr, op, true, ackErr)
+				if handler.onHit != nil && addr != nil {
+					// Copy `addr` so caller owns an immutable `*net.UDPAddr`
+					ipCopy := append(net.IP(nil), addr.IP...)
+					handler.onHit(&net.UDPAddr{IP: ipCopy, Port: addr.Port, Zone: addr.Zone}, op == punchOpAck)
+				}
+			} else {
+				handler.attempt.received(addr, op, false, nil)
 			}
 			continue
 		}

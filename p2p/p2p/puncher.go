@@ -118,6 +118,8 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 	}
 
 	primaryTargets, predictedTargets := buildPunchTargetWindows(opts.RemoteCapsule, opts.EnableIPv6)
+	mapped := mappedTarget(primaryTargets, opts.RemoteCapsule)
+	opts.Attempt.observeSocket(demux, mapped)
 	opts.Attempt.Stage("probe")
 	opts.Attempt.targets(primaryTargets)
 	opts.Attempt.targets(predictedTargets)
@@ -157,19 +159,36 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 		defer punchWG.Done()
 		ticker := time.NewTicker(160 * time.Millisecond)
 		defer ticker.Stop()
+		wave := 0
+		// Retry unreachable candidates occasionally in case routing changes.
+		unreachable := make(map[*net.UDPAddr]bool)
 		sendWave := func() {
 			for _, tgt := range primaryTargets {
 				if punchCtx.Err() != nil {
 					return
 				}
-				opts.sendProbe(demux, tgt.addr)
+				if unreachable[tgt.addr] && wave%8 != 0 {
+					continue
+				}
+				source := "advertised"
+				if tgt.addr == mapped {
+					source = "mapped"
+				}
+				err := opts.sendProbe(demux, tgt.addr, source)
+				unreachable[tgt.addr] = err != nil && errorClass(err) == "unreachable"
 				time.Sleep(1 * time.Millisecond)
+			}
+			// 稳定映射优先走实测端口。保留少量预测机会，避免每轮对
+			// 同一个公网地址的 20 个邻近端口持续发包。
+			wave++
+			if isConeOrOpen(opts.RemoteCapsule.NatBehavior) && wave%8 != 0 {
+				return
 			}
 			for _, tgt := range predictedTargets {
 				if punchCtx.Err() != nil {
 					return
 				}
-				opts.sendProbe(demux, tgt.addr)
+				opts.sendProbe(demux, tgt.addr, "predicted")
 				time.Sleep(2 * time.Millisecond) // 2ms micro-pacing protects home NAT tables
 			}
 		}
@@ -217,11 +236,30 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 		hits = nil
 		reverseDial = time.After(500 * time.Millisecond)
 	}
+	// Some paths pass QUIC while filtering the small custom probe. Only the
+	// approved initiator may try the exact public mapping in the signed answer.
+	var mappedDial <-chan time.Time
+	if mapped != nil && known && peer.OutboundAllowed() && !opts.Pairing &&
+		opts.RemoteCapsule.Kind == "answer" && isConeOrOpen(opts.RemoteCapsule.NatBehavior) {
+		mappedDial = time.After(1200 * time.Millisecond)
+	}
 	for {
+		var hit punchHit
 		select {
 		case <-reverseDial:
 			reverseDial = nil
 			hits = hitCh
+			continue
+		case <-mappedDial:
+			mappedDial = nil
+			if len(hitCh) != 0 || len(dialedAddrs) != 0 {
+				continue
+			}
+			current, ok := e.TrustedPeerBySPKI(peerSPKI)
+			if !ok || !current.OutboundAllowed() {
+				return nil, errUnapproved
+			}
+			hit = punchHit{remote: mapped, strategy: "mapped-quic"}
 		case <-ctx.Done():
 			if conn, sess := e.ActiveConn(peer.ID); conn != nil && sess != nil {
 				return &PunchResult{PeerID: peer.ID, StrategyUsed: sess.StrategyUsed, RemoteAddr: sess.RemoteAddr, RTTMs: sess.RTTMs}, nil
@@ -238,7 +276,12 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 				}, nil
 			}
 
-		case hit := <-hits:
+			continue
+		case hit = <-hits:
+			mappedDial = nil
+		}
+		speculative := hit.strategy == "mapped-quic"
+		if !speculative {
 			if hit.remote == nil {
 				continue
 			}
@@ -248,61 +291,79 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 				continue
 			}
 			dialedAddrs[key] = nowMs
-
-			var tr *quic.Transport
-			var auxTr *quic.Transport
-			if hit.auxDemux != nil {
-				auxTr = &quic.Transport{Conn: hit.auxDemux}
-				tr = auxTr
-			} else {
-				tr = primaryTr
-			}
-
 			opts.Attempt.Stage("handshake")
-			dCtx, dCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-			t0 := time.Now()
-			conn, err := tr.Dial(dCtx, hit.remote, id.ClientTLSConfig(peerSPKI, loomwire.AlpnLoomNet), e.quicConfig())
-			dCancel()
-			opts.Attempt.dialResult(err)
-			if err != nil {
-				if auxTr != nil {
-					_ = auxTr.Close()
-				}
-				// Check if peer's simultaneous QUIC ClientHello won in the meantime!
-				if inConn, inSess := e.ActiveConn(peer.ID); inConn != nil && inSess != nil {
-					return &PunchResult{PeerID: peer.ID, StrategyUsed: inSess.StrategyUsed, RemoteAddr: inSess.RemoteAddr, RTTMs: inSess.RTTMs}, nil
-				}
-				continue
-			}
-			var auxClose func()
-			if hit.auxDemux != nil {
-				auxMu.Lock()
-				winningAux = hit.auxDemux
-				auxMu.Unlock()
-				wonTr := auxTr
-				wonDemux := hit.auxDemux
-				auxClose = sync.OnceFunc(func() {
-					_ = wonTr.Close()
-					_ = wonDemux.Close()
-				})
-			}
-			rtt := max(1, uint32(time.Since(t0).Milliseconds()))
-			if err := e.installWinningSession(peer, opts.Pairing, conn, auxClose, hit.strategy, rtt); err != nil {
-				return nil, err
-			}
-			return &PunchResult{
-				PeerID:       peer.ID,
-				StrategyUsed: hit.strategy,
-				RemoteAddr:   hit.remote.String(),
-				RTTMs:        rtt,
-			}, nil
 		}
+
+		var tr *quic.Transport
+		var auxTr *quic.Transport
+		if hit.auxDemux != nil {
+			auxTr = &quic.Transport{Conn: hit.auxDemux}
+			tr = auxTr
+		} else {
+			tr = primaryTr
+		}
+
+		timeout := 2500 * time.Millisecond
+		if speculative {
+			timeout = 1200 * time.Millisecond
+			opts.Attempt.Stage("mappedDial")
+		}
+		dCtx, dCancel := context.WithTimeout(ctx, timeout)
+		t0 := time.Now()
+		conn, err := tr.Dial(dCtx, hit.remote, id.ClientTLSConfig(peerSPKI, loomwire.AlpnLoomNet), e.quicConfig())
+		dCancel()
+		opts.Attempt.dialResult(err, speculative)
+		if err != nil {
+			if auxTr != nil {
+				_ = auxTr.Close()
+			}
+			// Check if peer's simultaneous QUIC ClientHello won in the meantime!
+			if inConn, inSess := e.ActiveConn(peer.ID); inConn != nil && inSess != nil {
+				return &PunchResult{PeerID: peer.ID, StrategyUsed: inSess.StrategyUsed, RemoteAddr: inSess.RemoteAddr, RTTMs: inSess.RTTMs}, nil
+			}
+			continue
+		}
+		var auxClose func()
+		if hit.auxDemux != nil {
+			auxMu.Lock()
+			winningAux = hit.auxDemux
+			auxMu.Unlock()
+			wonTr := auxTr
+			wonDemux := hit.auxDemux
+			auxClose = sync.OnceFunc(func() {
+				_ = wonTr.Close()
+				_ = wonDemux.Close()
+			})
+		}
+		rtt := max(1, uint32(time.Since(t0).Milliseconds()))
+		if err := e.installWinningSession(peer, opts.Pairing, conn, auxClose, hit.strategy, rtt); err != nil {
+			return nil, err
+		}
+		return &PunchResult{
+			PeerID:       peer.ID,
+			StrategyUsed: hit.strategy,
+			RemoteAddr:   hit.remote.String(),
+			RTTMs:        rtt,
+		}, nil
 	}
 }
 
 type punchTarget struct {
 	addr     *net.UDPAddr
 	strategy string
+}
+
+func mappedTarget(primary []punchTarget, remote SignedCapsule) *net.UDPAddr {
+	ip := net.ParseIP(remote.MappedIPv4)
+	if networkPath(ip) != "public-v4" || remote.MappedPort < 1024 {
+		return nil
+	}
+	for _, target := range primary {
+		if target.addr.IP.Equal(ip) && target.addr.Port == int(remote.MappedPort) {
+			return target.addr
+		}
+	}
+	return nil
 }
 
 func buildPunchTargetWindows(capObj SignedCapsule, enableIPv6 bool) (primary []punchTarget, predicted []punchTarget) {
@@ -448,7 +509,7 @@ func (e *Engine) runBirthdayParadoxPool(
 					if ctx.Err() != nil {
 						return
 					}
-					opts.sendProbe(primaryDemux, &net.UDPAddr{IP: rip, Port: port})
+					opts.sendProbe(primaryDemux, &net.UDPAddr{IP: rip, Port: port}, "predicted")
 				}
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -507,7 +568,7 @@ func (e *Engine) runBirthdayParadoxPool(
 			}
 		}(aux)
 
-		opts.sendProbe(aux, coneTarget)
+		opts.sendProbe(aux, coneTarget, "auxiliary")
 		time.Sleep(3 * time.Millisecond)
 	}
 
@@ -522,7 +583,7 @@ func (e *Engine) runBirthdayParadoxPool(
 				if ctx.Err() != nil {
 					return
 				}
-				opts.sendProbe(aux, coneTarget)
+				opts.sendProbe(aux, coneTarget, "auxiliary")
 			}
 		}
 	}

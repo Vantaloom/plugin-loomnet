@@ -1,12 +1,13 @@
 import { NatBehaviorClass, type GetP2pSnapshotResponse, type P2pAttempt } from "@vantaloom/contracts"
 import { category, reasonCode } from "../../../ui/diagnostics"
 
-const STAGES = ["queue", "coordinator", "authorization", "nat", "offer", "signal", "answer", "probe", "handshake", "connected"]
+const STAGES = ["queue", "coordinator", "authorization", "nat", "offer", "signal", "answer", "probe", "mappedDial", "handshake", "connected"]
 const PATHS = ["loopback", "shared", "private", "public-v4", "public-v6", "other"]
 const ERRORS = ["failed", "timeout", "unreachable", "permission", "refused", "cancelled"]
 
 function attempt(r: P2pAttempt) {
   const outcome = reasonCode(r.outcome)
+  const w = r.probeWindow
   return {
     startedMs: Number(r.startedUnixMs),
     offerMs: Number(r.offerUnixMs),
@@ -18,6 +19,24 @@ function attempt(r: P2pAttempt) {
     outcome: outcome === "unknown" ? category(r.outcome, ["running", "success", ...ERRORS]) : outcome,
     localNat: NatBehaviorClass[r.localNat],
     remoteNat: NatBehaviorClass[r.remoteNat],
+    probeWindow: w && {
+      socketPackets: w.socketPackets,
+      stunPackets: w.stunPackets,
+      punchPackets: w.punchPackets,
+      unmatchedPackets: w.unmatchedPackets,
+      malformedPackets: w.malformedPackets,
+      mappedSent: w.mappedSent,
+      mappedSendErrors: w.mappedSendErrors,
+      predictedSent: w.predictedSent,
+      predictedSendErrors: w.predictedSendErrors,
+      hasMapping: w.hasMapping,
+      mappingAgeMs: w.mappingAgeMs,
+      mappingChanged: w.mappingChanged,
+      reachableWitnesses: w.reachableWitnesses,
+      routeComparison: category(w.routeComparison, ["same-source", "different-source"]),
+      mappedDial: w.mappedDial,
+      mappedDialError: w.mappedDialError ? category(w.mappedDialError, ERRORS) : undefined,
+    },
     paths: r.paths.slice(0, PATHS.length).map((p) => ({
       path: category(p.path, PATHS), candidates: p.candidates, sent: p.sent,
       sendErrors: p.sendErrors, received: p.received, acknowledgements: p.acknowledgements, ackErrors: p.ackErrors,
@@ -52,7 +71,7 @@ export function punchReport(response: GetP2pSnapshotResponse, peerId: string) {
     } : null,
     session: session ? {
       strategy: category(session.strategyUsed, ["ipv6-direct", "lan-hairpin", "reverse-dial", "sync-cone-punch",
-        "linear-delta-punch", "birthday-paradox", "inbound-punch"]),
+        "linear-delta-punch", "birthday-paradox", "inbound-punch", "mapped-quic"]),
       establishedMs: Number(session.establishedAtUnixMs),
       rttMs: session.rttMs,
     } : null,
@@ -90,6 +109,8 @@ export function lastPunch(report: ReturnType<typeof punchReport>) {
     else if (!totals.sent && totals.errors) kind = "sendFailed"
     else if (!totals.sent) kind = "noSend"
     else if (totals.received || totals.ack) kind = "verified"
+    else if (latest.probeWindow?.socketPackets === 0) kind = "silent"
+    else if (latest.probeWindow?.punchPackets === 0) kind = "noPunch"
   }
   return { kind, totals, latest }
 }

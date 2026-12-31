@@ -393,7 +393,8 @@ func TestPunchFailuresNameTheCause(t *testing.T) {
 					if c.refuse != "" {
 						return r.Stage == "signal" && len(r.Paths) == 0
 					}
-					return r.Stage == "probe" && slices.ContainsFunc(r.Paths, func(p *loomnetp2pv1.P2PProbeStats) bool {
+					return r.Stage == "probe" && r.ProbeWindow != nil && r.ProbeWindow.SocketPackets == 0 &&
+						!r.ProbeWindow.MappedDial && slices.ContainsFunc(r.Paths, func(p *loomnetp2pv1.P2PProbeStats) bool {
 						return p.Sent+p.SendErrors > 0 && p.Received+p.Acknowledgements == 0
 					})
 				}

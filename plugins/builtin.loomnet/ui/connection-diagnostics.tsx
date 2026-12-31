@@ -1,6 +1,6 @@
 import * as React from "react"
 import type { LoomMachineNode, LoomNetSnapshot } from "@vantaloom/contracts"
-import { useContributions, useManagedPlugins, useWorkbench } from "@vantaloom/workbench-kernel"
+import { useContributions, useKernelPlugins, useWorkbench } from "@vantaloom/workbench-kernel"
 import { Button } from "@vantaloom/ui/components/button"
 import { toast } from "@vantaloom/ui/components/sonner"
 import { useT } from "@vantaloom/plugin-sdk/shared/i18n"
@@ -19,7 +19,7 @@ export function ConnectionDiagnostics({ snapshot, peer, targetNodeId }: {
   const svc = useLoomnet()
   const _t = useT(NS)
   const providers = useContributions<DiagnosticEntry>(LOOMNET_DIAGNOSTICS)
-  const plugins = useManagedPlugins()
+  const plugins = useKernelPlugins()
   const [result, setResult] = React.useState<{ summary: string[]; text: string }>()
   const [busy, setBusy] = React.useState(false)
   const pending = React.useRef<AbortController | null>(null)
@@ -30,8 +30,7 @@ export function ConnectionDiagnostics({ snapshot, peer, targetNodeId }: {
     pending.current = controller
     const signal = controller.signal
     setBusy(true)
-    const plugin = plugins.find((p) => p.id === "builtin.loomnet")?.kernelState
-    const localVersion = targetNodeId === "local" ? plugin?.version : undefined
+    const plugin = plugins.find((p) => p.id === "builtin.loomnet")
     const [host, parts] = await Promise.all([
       svc?.hostEnvironment(targetNodeId, signal).catch(() => undefined),
       Promise.all(providers.map(async (provider) => {
@@ -44,7 +43,7 @@ export function ConnectionDiagnostics({ snapshot, peer, targetNodeId }: {
       })),
     ])
     if (signal.aborted) return
-    const report = connectionReport(snapshot, peer, host?.version, localVersion)
+    const report = connectionReport(snapshot, peer, host?.version, plugin?.version)
     const summary = parts.map((part) => part.summary)
     if (report.inbound?.error?.side === "other" || report.outbound?.error?.side === "other") {
       summary.unshift(_t("diag.other"))

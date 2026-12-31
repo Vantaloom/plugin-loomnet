@@ -253,6 +253,11 @@ func (e *Engine) Rebind(port uint32) error {
 }
 
 func (e *Engine) closeListenerLocked() {
+	// STUN 测出的公网端口和本地候选都只对原套接字有效。
+	e.mu.Lock()
+	e.lastNatProfile = nil
+	e.blockedProbes = 0
+	e.mu.Unlock()
 	if e.quicLn != nil {
 		_ = e.quicLn.Close()
 		e.quicLn = nil
@@ -283,7 +288,14 @@ func (e *Engine) PrimaryDemux() (*DemuxPacketConn, *quic.Transport, uint32) {
 func (e *Engine) ProbeNAT(ctx context.Context, stunServers []string, enableIPv6 bool) *loomnetp2pv1.NatProfile {
 	demux, _, port := e.PrimaryDemux()
 	prof := ProbeAndClassifyNAT(ctx, demux, port, stunServers, enableIPv6)
+	e.listenerMu.Lock()
+	defer e.listenerMu.Unlock()
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	// 配置更新或并发探测时，迟到的结果不能盖掉新监听器的映射。
+	if demux != e.demux || prof.GetProbedAtUnixMs() < e.lastNatProfile.GetProbedAtUnixMs() {
+		return e.lastNatProfile
+	}
 	// 偶尔一次全部没有回应多半是丢包，保留上一次的结论。连着两次就是真的不通了。
 	if prof.GetBehavior() != loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_UDP_BLOCKED {
 		e.blockedProbes = 0
@@ -293,7 +305,6 @@ func (e *Engine) ProbeNAT(ctx context.Context, stunServers []string, enableIPv6 
 	if e.blockedProbes != 1 || e.lastNatProfile == nil {
 		e.lastNatProfile = prof
 	}
-	e.mu.Unlock()
 	return prof
 }
 

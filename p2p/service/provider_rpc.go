@@ -250,7 +250,7 @@ func (h *Handler) ProbeTransportPeer(_ context.Context, req *connect.Request[loo
 		if !ok || !peer.OutboundAllowed() || !strings.EqualFold(peer.SPKI, req.Msg.GetSpkiFingerprint()) {
 			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("没有这台设备的出站授权"))
 		}
-		if cur.Enabled && (cur.AutoMeshDirectUpgrade || req.Msg.GetManual()) && h.beginPunch(id, h.engine.CachedNAT().GetMappedIpv4(), true) {
+		if cur.Enabled && (cur.AutoMeshDirectUpgrade || req.Msg.GetManual()) && h.beginPunch(id, mappingKey(h.engine.CachedNAT()), true) {
 			go h.connectPeer(h.rootCtx, id, req.Msg.GetManual())
 		}
 		return connect.NewResponse(&loomnetv1.ProbeTransportPeerResponse{}), nil

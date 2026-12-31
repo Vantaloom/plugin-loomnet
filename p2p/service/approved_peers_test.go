@@ -140,14 +140,57 @@ func TestPunchProblem(t *testing.T) {
 }
 
 func TestBlockedNetworkIsNoticedAfterTwoProbes(t *testing.T) {
-	h, _ := testHandler(t, "a")
-	if h.ensureFreshNAT(t.Context()).GetMappedPort() == 0 {
+	// Keep the background loop's successful startup probe out of the two misses.
+	engine := p2p.NewEngine(t.Context(), "", "", p2p.EngineCallbacks{})
+	defer engine.Close()
+	if err := engine.ConfigureIdentity(mustTestIdentity(t, "a"), "a", "a", "p2p", 0); err != nil {
+		t.Fatal(err)
+	}
+	if engine.ProbeNAT(t.Context(), []string{startMockStunServer(t, nil, nil)}, false).GetMappedPort() == 0 {
 		t.Fatal("应该探测得到地址")
 	}
 	for i, want := range []bool{false, true} {
-		h.engine.ProbeNAT(t.Context(), []string{"127.0.0.1:9"}, false)
-		if got := h.engine.CachedNAT().GetBehavior() == loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_UDP_BLOCKED; got != want {
+		engine.ProbeNAT(t.Context(), []string{"127.0.0.1:9"}, false)
+		if got := engine.CachedNAT().GetBehavior() == loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_UDP_BLOCKED; got != want {
 			t.Fatalf("第 %d 次没有回应之后，认定不通应该是 %v", i+1, want)
 		}
+	}
+}
+
+func TestRebindDiscardsPreviousSocketMapping(t *testing.T) {
+	h, err := NewHandler(t.Context(), t.TempDir(), Options{
+		DirectIdentity: mustTestIdentity(t, "a"), DirectNodeID: "a",
+		DefaultStunServers: []string{startMockStunServer(t, nil, func(port int) int {
+			return port%30000 + 20000
+		})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	old := h.ensureFreshNAT(t.Context())
+	if old.GetMappedPort() == 0 {
+		t.Fatal("missing initial STUN result")
+	}
+	if err := h.engine.Rebind(0); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.ensureFreshNAT(t.Context()); got == old || got.GetMappedPort() != h.engine.ListenPort()%30000+20000 {
+		t.Fatalf("advertised a stale mapping after listener replacement")
+	}
+}
+
+func TestPortChangeReleasesBackoff(t *testing.T) {
+	h, _ := testHandler(t, "a")
+	prof := &loomnetp2pv1.NatProfile{MappedIpv4: "203.0.113.9", MappedPort: 48000}
+	h.mu.Lock()
+	h.punches["b"] = &punchState{network: mappingKey(prof), next: time.Now().Add(punchRetryMax), failures: 7}
+	h.mu.Unlock()
+	if h.beginPunch("b", mappingKey(prof), false) {
+		t.Fatal("unchanged mapping bypassed backoff")
+	}
+	prof.MappedPort++
+	if !h.beginPunch("b", mappingKey(prof), false) || h.beginPunch("b", mappingKey(prof), false) {
+		t.Fatal("port change must allow exactly one new attempt")
 	}
 }

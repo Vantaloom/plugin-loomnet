@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,7 +50,7 @@ func (h *Handler) connectApprovedPeers(ctx context.Context) {
 	if err != nil {
 		return // 核心插件还没有起来，下一轮再看
 	}
-	network := h.engine.CachedNAT().GetMappedIpv4()
+	network := mappingKey(h.engine.CachedNAT())
 	preference := map[string]string{}
 	for _, m := range res.Msg.GetSnapshot().GetMachines() {
 		preference[m.GetId()] = m.GetRoutePreference()
@@ -75,6 +77,13 @@ func (h *Handler) connectApprovedPeers(ctx context.Context) {
 	h.mu.Unlock()
 }
 
+func mappingKey(prof *loomnetp2pv1.NatProfile) string {
+	if prof.GetMappedIpv4() == "" || prof.GetMappedPort() == 0 {
+		return ""
+	}
+	return net.JoinHostPort(prof.GetMappedIpv4(), strconv.Itoa(int(prof.GetMappedPort())))
+}
+
 // 自动重试、Hub 唤起和手动打洞共用同一台设备的在途标记。
 func (h *Handler) beginPunch(id, network string, retry bool) bool {
 	h.mu.Lock()
@@ -88,10 +97,11 @@ func (h *Handler) beginPunch(id, network string, retry bool) bool {
 		return false
 	}
 	state.busy = true
-	if retry {
+	if retry || state.network != network {
 		state.failures = 0
 		state.problem = nil
 	}
+	state.network = network
 	return true
 }
 
@@ -109,7 +119,7 @@ func (h *Handler) connectPeer(ctx context.Context, id string, manual bool) (*p2p
 	ctx, cancel := context.WithTimeout(ctx, punchAttempt)
 	defer cancel()
 	attempt := h.startAttempt(id, false, manual)
-	res, punched, err := h.punchPeer(ctx, id, attempt)
+	res, punched, err := h.punchPeer(ctx, id, attempt, manual)
 	attempt.Finish(res, err)
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -122,7 +132,7 @@ func (h *Handler) connectPeer(ctx context.Context, id string, manual bool) (*p2p
 		state = &punchState{}
 		h.punches[id] = state
 	}
-	state.busy, state.problem, state.network = false, err, h.engine.CachedNAT().GetMappedIpv4()
+	state.busy, state.problem = false, err
 	wait := punchRetry
 	if punched {
 		state.failures++
@@ -134,7 +144,23 @@ func (h *Handler) connectPeer(ctx context.Context, id string, manual bool) (*p2p
 	return nil, err
 }
 
-func (h *Handler) punchPeer(ctx context.Context, id string, attempt *p2p.Attempt) (res *p2p.PunchResult, punched bool, err error) {
+// 一次打洞持续 15 秒，下一轮不能继续广播上次失败时的旧映射。
+// 允许同一批设备共用刚测完的结果，主动重试则立刻重新测量。
+func (h *Handler) punchProfile(ctx context.Context, attempt *p2p.Attempt, manual bool) *loomnetp2pv1.NatProfile {
+	previous := h.engine.CachedNAT()
+	var prof *loomnetp2pv1.NatProfile
+	if manual || time.Now().UnixMilli()-previous.GetProbedAtUnixMs() >= 10_000 {
+		cur, _ := h.store.Get()
+		prof = h.engine.ProbeNAT(ctx, cur.StunServers, cur.EnableIPv6)
+	} else {
+		prof = h.ensureFreshNAT(ctx)
+	}
+	old, current := mappingKey(previous), mappingKey(prof)
+	attempt.Mapping(prof, old != "" && current != "" && old != current)
+	return prof
+}
+
+func (h *Handler) punchPeer(ctx context.Context, id string, attempt *p2p.Attempt, manual bool) (res *p2p.PunchResult, punched bool, err error) {
 	attempt.Stage("queue")
 	select {
 	case h.punchSlots <- struct{}{}:
@@ -153,7 +179,12 @@ func (h *Handler) punchPeer(ctx context.Context, id string, attempt *p2p.Attempt
 		return nil, false, reason.New(reason.AuthPending, "")
 	}
 	attempt.Stage("nat")
-	prof := h.ensureFreshNAT(ctx)
+	prof := h.punchProfile(ctx, attempt, manual)
+	h.mu.Lock()
+	if state := h.punches[id]; state != nil {
+		state.network = mappingKey(prof)
+	}
+	h.mu.Unlock()
 	now := time.Now().UnixMilli()
 	attempt.Network(now, prof.GetBehavior(), 0)
 	attempt.Stage("offer")
@@ -232,7 +263,7 @@ func (h *Handler) PunchTrustedPeer(ctx context.Context, req *connect.Request[loo
 	if id == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("peer_node_id is required"))
 	}
-	if !h.beginPunch(id, h.engine.CachedNAT().GetMappedIpv4(), true) {
+	if !h.beginPunch(id, mappingKey(h.engine.CachedNAT()), true) {
 		return nil, connect.NewError(connect.CodeAlreadyExists, errors.New("正在连接这台设备"))
 	}
 	res, err := h.connectPeer(ctx, id, true)
@@ -310,7 +341,7 @@ func (h *Handler) acceptOffer(ctx context.Context, env *loomnetv1.RelayP2PSignal
 
 	attempt := h.startAttempt(peer.ID, true, false)
 	attempt.Stage("nat")
-	prof := h.ensureFreshNAT(ctx)
+	prof := h.punchProfile(ctx, attempt, false)
 	attempt.Network(env.GetSenderUnixMs(), prof.GetBehavior(), offer.NatBehavior)
 	attempt.Stage("answer")
 	answer, _, err := p2p.MintSignedCapsule(
