@@ -193,8 +193,14 @@ export function DeviceRow({
                 </div>
                 <div className="flex shrink-0 items-center gap-3 font-mono text-muted-foreground tabular-nums">
                   {routeBytes > 0 ? <span>{formatTrafficBytes(routeBytes)}</span> : null}
-                  <span className="text-foreground">{r.ewmaRttMs}ms</span>
-                  <span>{_t("fleet.score", { score: r.effectiveScore.toFixed(1) })}</span>
+                  {r.reachable ? (
+                    <>
+                      {r.ewmaRttMs > 0 ? <span className="text-foreground">{r.ewmaRttMs} ms</span> : null}
+                      <span>{_t("fleet.score", { score: r.effectiveScore.toFixed(1) })}</span>
+                    </>
+                  ) : (
+                    <span>{_t("check.unreachable")}</span>
+                  )}
                 </div>
               </div>
             )
