@@ -349,7 +349,7 @@ func (h *Handler) dispatchRoundTrip(ctx context.Context, targetID string, qos co
 		pin = peer.PublicPin
 		targetName = peer.Name
 		targetSPKI = peer.SPKIFingerprint
-		targetEndpoints = peer.Endpoints
+		targetEndpoints = peer.DialEndpoints()
 	} else if card, ok := h.routeBook.VerifiedCardFor(targetID); ok {
 		targetName = card.Name
 		targetSPKI = card.SPKI
@@ -402,7 +402,7 @@ func (h *Handler) dispatchRoundTrip(ctx context.Context, targetID string, qos co
 	}
 
 	// Final direct dial attempt if peer has static endpoints that weren't marked live yet.
-	if lastErr == nil && peer != nil && len(peer.Endpoints) > 0 {
+	if lastErr == nil && peer != nil && len(targetEndpoints) > 0 {
 		return attempt("direct")
 	}
 	if lastErr != nil {

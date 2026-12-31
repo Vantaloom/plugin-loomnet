@@ -45,7 +45,7 @@ func peerTrustToProto(p mesh.PeerTrust) *loomnetv1.TrustedPeerRecord {
 		Role:            p.Role,
 		Os:              p.OS,
 		SpkiFingerprint: p.SPKIFingerprint,
-		Endpoints:       slices.Clone(p.Endpoints),
+		Endpoints:       p.DialEndpoints(),
 		Isolated:        p.Isolated,
 		AllowedScopes:   slices.Clone(p.AllowedScopes),
 		AllowOutbound:   outboundGranted(p),
@@ -159,6 +159,9 @@ func (h *Handler) UpsertVerifiedTransportPeer(
 				inPeer.AllowTransit = ex.AllowTransit
 				inPeer.AllowedScopes = slices.Clone(ex.AllowedScopes)
 				inPeer.OutboundAuthState = ex.OutboundAuthState
+				inPeer.Isolated = ex.Isolated
+				// Provider records echo the last synced list. Only the active link is fresh.
+				inPeer.Endpoints = nil
 				break
 			}
 		}

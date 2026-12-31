@@ -135,7 +135,8 @@ func hubHTTPProblem(status int, raw []byte) error {
 }
 
 func (h *Handler) collectLocalOverlayEndpoints(cur persistedLoomState) ([]string, string) {
-	var eps []string
+	// An empty array explicitly withdraws our last advertised addresses.
+	eps := []string{}
 	addEP := func(ep string) {
 		ep = strings.TrimSpace(ep)
 		if ep == "" || slices.Contains(eps, ep) {
@@ -150,7 +151,11 @@ func (h *Handler) collectLocalOverlayEndpoints(cur persistedLoomState) ([]string
 		addEP(cur.Direct.PublicHostPort)
 	}
 	h.tpMu.RLock()
-	for _, tp := range h.transportProviders {
+	for id, tp := range h.transportProviders {
+		// Only the signed punch exchange can advertise a P2P socket.
+		if id == "p2p" {
+			continue
+		}
 		if tp.summary != nil && tp.summary.GetEnabled() {
 			addEP(tp.summary.GetPublicEndpoint())
 			for _, lc := range tp.summary.GetLocalCandidates() {

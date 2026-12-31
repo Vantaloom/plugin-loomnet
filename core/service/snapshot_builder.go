@@ -193,7 +193,7 @@ func (h *Handler) buildSnapshot() *loomnetv1.LoomNetSnapshot {
 	}
 
 	for _, p := range cur.Peers {
-		appendPeerNode(p.ID, p.Name, p.Role, p.OS, p.SPKIFingerprint, p.Endpoints, p.AllowedScopes, p.Isolated, p.PublicPin)
+		appendPeerNode(p.ID, p.Name, p.Role, p.OS, p.SPKIFingerprint, p.DialEndpoints(), p.AllowedScopes, p.Isolated, p.PublicPin)
 	}
 	// Include transitive mesh nodes (`C` in `A - B - C`) discovered via Ed25519-verified link-state gossip!
 	var transitiveIDs []string

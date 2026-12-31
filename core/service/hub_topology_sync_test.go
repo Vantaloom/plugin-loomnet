@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -91,6 +92,26 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 		t.Fatalf("expected Hub edge authState=granted after B approved, got %q", gotState)
 	}
 
+	// A heartbeat changes the candidate while the grant and its edge ID stay the same.
+	previous := ""
+	for _, current := range []string{"127.0.0.1:43101", "127.0.0.1:43102", ""} {
+		if _, _, err := hB.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
+			s.Direct.Enabled = true
+			s.Direct.PublicHostPort = current
+			return s, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		syncFleet(hB)
+		syncFleet(hA)
+		state, _ := hA.store.Get()
+		eps := state.Peers[0].DialEndpoints()
+		if (current != "" && !slices.Contains(eps, current)) || (previous != "" && slices.Contains(eps, previous)) {
+			t.Fatalf("expected %q to replace %q after heartbeat, got %v", current, previous, eps)
+		}
+		previous = current
+	}
+
 	// Pinning an already paired device must suppress even a healthy direct route.
 	key := stA.HubMachineID + "->" + stB.HubMachineID
 	for _, pin := range []string{"relay-a", "relay-b", ""} {
@@ -151,6 +172,79 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 		if p.InboundAllowed() {
 			t.Fatalf("expected B to revoke inbound access when Hub deleted edge A->B, peer=%+v", p)
 		}
+	}
+}
+
+func TestHubEndpointRefreshAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	open := func() *Handler {
+		h, err := NewHandler(t.Context(), dir, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	h := open()
+	defer func() { h.Close() }()
+	const manual = "127.0.0.1:41000"
+	fp := fingerprint("a")
+	if _, err := h.persistVerifiedPeer(mesh.PeerTrust{
+		ID: "paired", SPKIFingerprint: fp, Endpoints: []string{manual}, AllowInbound: mesh.BoolPtr(true),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dst := hubPeerInfoDTO{ID: "hub-id", SPKIFingerprint: fp}
+	edge := hubTopologyEdgeDTO{AuthState: "granted", PinnedVia: "relay"}
+	check := func(next []string, changed bool, want ...string) {
+		t.Helper()
+		dst.OverlayEndpoints = next
+		if h.reconcileOutboundEdgeFromHub(t.Context(), "self", dst, "paired", edge) != changed {
+			t.Fatal("unexpected change notification")
+		}
+		s, _ := h.store.Get()
+		p := s.Peers[0]
+		if !slices.Equal(peerTrustToProto(p).Endpoints, want) || !p.InboundAllowed() || p.PublicPin != "relay" {
+			t.Fatalf("unexpected peer: %+v", p)
+		}
+	}
+	a := []string{"127.0.0.1:41001", "127.0.0.1:41002"}
+	b := []string{"127.0.0.1:41003"}
+	check(a, true, a[0], a[1], manual)
+	check(b, true, b[0], manual)
+	h.Close()
+	h = open()
+	check(b, false, b[0], manual)
+	check(nil, false, b[0], manual)
+	check([]string{}, true, manual)
+	check(a, true, a[0], a[1], manual)
+}
+
+func TestHubInboundRefreshAndP2PSeparation(t *testing.T) {
+	h, err := NewHandler(t.Context(), t.TempDir(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	fp := fingerprint("b")
+	src := hubPeerInfoDTO{ID: "source", SPKIFingerprint: fp, OverlayEndpoints: []string{"127.0.0.1:42001"}}
+	if _, err := h.persistVerifiedPeer(mesh.PeerTrust{ID: src.ID, SPKIFingerprint: fp, Endpoints: []string{"127.0.0.1:42000"}, AllowOutbound: mesh.BoolPtr(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if !h.acceptHubGrant(src, src.ID) || h.acceptHubGrant(src, src.ID) {
+		t.Fatal("expected a single refresh for an already approved inbound device")
+	}
+	state, _ := h.store.Get()
+	if p := state.Peers[0]; p.OutboundAllowed() || !slices.Equal(peerTrustToProto(p).Endpoints, src.OverlayEndpoints) {
+		t.Fatalf("legacy hub address or outbound permission survived: %+v", p)
+	}
+	h.tpMu.Lock()
+	h.transportProviders["p2p"] = cachedTransportProvider{summary: &loomnetv1.LoomTransportProviderSummary{
+		Enabled: true, PublicEndpoint: "203.0.113.12:42222", LocalCandidates: []string{"10.0.0.3:42222"},
+	}}
+	eps := h.transportProviders["p2p"].summary
+	h.tpMu.Unlock()
+	if got, _ := h.collectLocalOverlayEndpoints(state); slices.Contains(got, eps.PublicEndpoint) || slices.Contains(got, eps.LocalCandidates[0]) {
+		t.Fatal("P2P-only socket advertised for direct dialing")
 	}
 }
 

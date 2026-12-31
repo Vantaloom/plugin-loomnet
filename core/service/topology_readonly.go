@@ -49,11 +49,12 @@ type persistedDirectConfig struct {
 type persistedInboundPrompt struct {
 	RequestID         string   `json:"requestId"`
 	FromNodeID        string   `json:"fromNodeId"`
+	FromHubID         string   `json:"fromHubId,omitempty"`
 	FromNodeName      string   `json:"fromNodeName"`
 	FromRole          string   `json:"fromRole,omitempty"`
 	FromOS            string   `json:"fromOs,omitempty"`
 	FromSPKI          string   `json:"fromSpki"`
-	FromEndpoints     []string `json:"fromEndpoints,omitempty"`
+	FromEndpoints     []string `json:"fromEndpoints"`
 	ViaNodeName       string   `json:"viaNodeName,omitempty"`
 	RequestedAtUnixMs int64    `json:"requestedAtUnixMs"`
 }
@@ -111,7 +112,7 @@ type cachedPeerProbe struct {
 	online         bool
 	rttMs          uint32
 	probedAtUnixMs int64
-	inflight       bool
+	cancel         context.CancelFunc
 }
 
 type Handler struct {
@@ -294,12 +295,7 @@ func upsertPeerStrictSlice(inPeers []mesh.PeerTrust, p mesh.PeerTrust, selfID, s
 	}
 	if idx := slices.IndexFunc(peers, func(x mesh.PeerTrust) bool { return strings.EqualFold(x.SPKIFingerprint, spki) }); idx >= 0 {
 		prev := peers[idx]
-		for _, ep := range p.Endpoints {
-			ep = strings.TrimSpace(ep)
-			if ep != "" && !slices.Contains(prev.Endpoints, ep) {
-				prev.Endpoints = append([]string{ep}, prev.Endpoints...)
-			}
-		}
+		prev.MergeEndpoints(p)
 		if strings.TrimSpace(p.Name) != "" {
 			prev.Name = strings.TrimSpace(p.Name)
 		}
@@ -340,6 +336,7 @@ func upsertPeerStrictSlice(inPeers []mesh.PeerTrust, p mesh.PeerTrust, selfID, s
 	if len(p.AllowedScopes) == 0 {
 		p.AllowedScopes = []string{"*"}
 	}
+	p.UpdateFromHub = ""
 	return append(peers, p), nil
 }
 
@@ -349,7 +346,9 @@ func (h *Handler) persistVerifiedPeer(p mesh.PeerTrust) (mesh.PeerTrust, error) 
 		return mesh.PeerTrust{}, err
 	}
 	_, _, uErr := h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
-		merged, mErr := upsertPeerStrictSlice(s.Peers, canonical, s.NodeID, h.identity.SPKIFingerprint)
+		update := canonical
+		update.UpdateFromHub = p.UpdateFromHub
+		merged, mErr := upsertPeerStrictSlice(s.Peers, update, s.NodeID, h.identity.SPKIFingerprint)
 		if mErr != nil {
 			return s, mErr
 		}
@@ -358,6 +357,9 @@ func (h *Handler) persistVerifiedPeer(p mesh.PeerTrust) (mesh.PeerTrust, error) 
 	})
 	if uErr != nil {
 		return mesh.PeerTrust{}, uErr
+	}
+	if p.UpdateFromHub != "" {
+		h.clearProbe(canonical.ID)
 	}
 	return canonical, nil
 }
@@ -395,10 +397,10 @@ func (h *Handler) backgroundLoop(ctx context.Context) {
 func (h *Handler) refreshAllPeersAsync() {
 	cur, _ := h.store.Get()
 	for _, p := range cur.Peers {
-		if p.PublicPin == "" && p.OutboundAllowed() && p.OutboundAuthState == "pending" && len(p.Endpoints) > 0 {
+		if p.PublicPin == "" && p.OutboundAllowed() && p.OutboundAuthState == "pending" && len(p.DialEndpoints()) > 0 {
 			go h.pollPendingOutboundDecision(p)
 		}
-		if !p.Isolated && len(p.Endpoints) > 0 {
+		if p.OutboundAllowed() {
 			if online, _ := h.meshNode.PeerLiveState(p.ID); !online {
 				h.triggerAsyncProbe(p)
 			}
@@ -410,32 +412,53 @@ func (h *Handler) triggerAsyncProbe(p mesh.PeerTrust) {
 	h.probeEndpoints(p, false)
 }
 
+func (h *Handler) clearProbe(id string) {
+	h.probeMu.Lock()
+	defer h.probeMu.Unlock()
+	if cancel := h.probeCache[id].cancel; cancel != nil {
+		cancel()
+	}
+	delete(h.probeCache, id)
+}
+
 func (h *Handler) probeEndpoints(p mesh.PeerTrust, retry bool) {
-	if p.ID == "" || p.Isolated || p.PublicPin != "" || len(p.Endpoints) == 0 || h.rootCtx.Err() != nil {
+	endpoints := p.DialEndpoints()
+	if p.ID == "" || !p.OutboundAllowed() || p.PublicPin != "" || len(endpoints) == 0 || h.rootCtx.Err() != nil {
 		return
 	}
 	nowMs := time.Now().UnixMilli()
 	h.probeMu.Lock()
 	entry := h.probeCache[p.ID]
-	if entry.inflight || (!retry && entry.probedAtUnixMs > 0 && nowMs-entry.probedAtUnixMs < peerProbeMinPeriod.Milliseconds()) {
+	if entry.cancel != nil || (!retry && entry.probedAtUnixMs > 0 && nowMs-entry.probedAtUnixMs < peerProbeMinPeriod.Milliseconds()) {
 		h.probeMu.Unlock()
 		return
 	}
-	entry.inflight = true
+	ctx, cancel := context.WithCancel(h.rootCtx)
+	entry.cancel = cancel
 	h.probeCache[p.ID] = entry
 	h.probeMu.Unlock()
 
 	go func(peer mesh.PeerTrust) {
+		defer cancel()
 		var reachable bool
 		var bestRTT uint32
-		for _, ep := range peer.Endpoints {
-			if _, rtt, err := h.meshNode.ProbeEndpoint(h.rootCtx, ep, peer.SPKIFingerprint); err == nil {
+		for _, ep := range endpoints {
+			if ctx.Err() != nil {
+				return
+			}
+			if _, rtt, err := h.meshNode.ProbeEndpoint(ctx, ep, peer.SPKIFingerprint); err == nil {
 				reachable, bestRTT = true, rtt
-				h.routeBook.RecordSample(peer.ID, "direct", true, rtt, 0, 0, time.Now().UnixMilli())
 				break
 			}
 		}
 		h.probeMu.Lock()
+		if ctx.Err() != nil {
+			h.probeMu.Unlock()
+			return
+		}
+		if reachable {
+			h.routeBook.RecordSample(peer.ID, "direct", true, bestRTT, 0, 0, time.Now().UnixMilli())
+		}
 		changed := h.probeCache[peer.ID].online != reachable
 		h.probeCache[peer.ID] = cachedPeerProbe{online: reachable, rttMs: bestRTT, probedAtUnixMs: time.Now().UnixMilli()}
 		h.probeMu.Unlock()

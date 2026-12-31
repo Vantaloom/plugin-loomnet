@@ -47,7 +47,7 @@ func (h *Handler) retryRoutes(peer mesh.PeerTrust, via string, manual bool) {
 			continue
 		}
 		go h.retryProvider(provider, &loomnetv1.ProbeTransportPeerRequest{
-			PeerId: peer.ID, SpkiFingerprint: peer.SPKIFingerprint, Endpoints: peer.Endpoints,
+			PeerId: peer.ID, SpkiFingerprint: peer.SPKIFingerprint, Endpoints: peer.DialEndpoints(),
 			Reconnect: true, ViaMachineId: via, Manual: manual,
 		})
 	}

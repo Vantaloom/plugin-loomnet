@@ -64,14 +64,24 @@ func (h *Handler) acceptHubGrant(src hubPeerInfoDTO, local string) bool {
 		return false
 	}
 	p := mesh.PeerTrust{ID: firstNonEmptyLoomStr(local, src.ID), Name: src.Name, SPKIFingerprint: src.SPKIFingerprint, AllowOutbound: mesh.BoolPtr(false), AllowTransit: mesh.BoolPtr(false)}
+	alreadyGranted := false
 	for _, old := range cur.Peers {
 		if strings.EqualFold(old.SPKIFingerprint, src.SPKIFingerprint) {
-			if old.Isolated || old.InboundAllowed() {
+			if old.Isolated {
 				return false
 			}
 			p = old
+			alreadyGranted = old.InboundAllowed()
 			break
 		}
+	}
+	refreshed := src.refreshEndpoints(&p)
+	if alreadyGranted {
+		if !refreshed {
+			return false
+		}
+		_, err := h.persistVerifiedPeer(p)
+		return err == nil
 	}
 	p.AllowInbound = mesh.BoolPtr(true)
 	if len(p.AllowedScopes) == 0 || slices.Equal(p.AllowedScopes, []string{"none"}) {

@@ -123,10 +123,11 @@ func (h *Handler) handleInboundAccessKnock(env mesh.AccessKnockEnvelope) mesh.Ac
 }
 
 func (h *Handler) pollPendingOutboundDecision(p mesh.PeerTrust) {
-	if len(p.Endpoints) == 0 || h.rootCtx.Err() != nil {
+	endpoints := p.DialEndpoints()
+	if len(endpoints) == 0 || h.rootCtx.Err() != nil {
 		return
 	}
-	rep, rtt, err := h.meshNode.SendDirectionalAccessKnock(h.rootCtx, p.ID, p.Endpoints[0], p.SPKIFingerprint, mesh.AccessKnockEnvelope{
+	rep, rtt, err := h.meshNode.SendDirectionalAccessKnock(h.rootCtx, p.ID, endpoints[0], p.SPKIFingerprint, mesh.AccessKnockEnvelope{
 		Kind:              "request",
 		ViaNodeName:       p.ViaHopNodeName,
 		RequestedAtUnixMs: time.Now().UnixMilli(),
@@ -179,8 +180,8 @@ func (h *Handler) RequestDirectionalAccess(
 		if targetSPKI == "" {
 			targetSPKI = existing.SPKIFingerprint
 		}
-		if targetEP == "" && len(existing.Endpoints) > 0 {
-			targetEP = existing.Endpoints[0]
+		if endpoints := existing.DialEndpoints(); targetEP == "" && len(endpoints) > 0 {
+			targetEP = endpoints[0]
 		}
 	}
 	if targetEP == "" && targetID == "" {
@@ -334,6 +335,10 @@ func (h *Handler) DecideInboundAccess(
 			AllowInbound:      mesh.BoolPtr(true),
 			AllowTransit:      mesh.BoolPtr(allowTransit),
 			OutboundAuthState: outboundState,
+		}
+		if matched.FromHubID != "" && matched.FromEndpoints != nil {
+			peerRec.HubEndpoints, peerRec.Endpoints = peerRec.Endpoints, nil
+			peerRec.UpdateFromHub = matched.FromHubID
 		}
 		if _, pErr := h.persistVerifiedPeer(peerRec); pErr != nil {
 			return nil, connect.NewError(connect.CodePermissionDenied, pErr)

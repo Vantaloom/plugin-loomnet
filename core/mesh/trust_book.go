@@ -12,14 +12,17 @@ var ErrPeerSPKIConflict = errors.New("loomnet: peer node_id collides with a diff
 
 type PeerTrust struct {
 	// Only the Hub route selection may set or clear a pin. Pairing and discovery merge other fields.
-	UpdatePublicPin   bool     `json:"-"`
-	PublicPin         string   `json:"publicPin,omitempty"`
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	Role              string   `json:"role"`
-	OS                string   `json:"os"`
-	SPKIFingerprint   string   `json:"spkiFingerprint"`
-	Endpoints         []string `json:"endpoints"`
+	UpdatePublicPin bool     `json:"-"`
+	PublicPin       string   `json:"publicPin,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Role            string   `json:"role"`
+	OS              string   `json:"os"`
+	SPKIFingerprint string   `json:"spkiFingerprint"`
+	Endpoints       []string `json:"endpoints"`
+	// nil means no Hub snapshot has arrived. An explicit empty list withdraws the previous one.
+	HubEndpoints      []string `json:"hubEndpoints"`
+	UpdateFromHub     string   `json:"-"`
 	Isolated          bool     `json:"isolated"`
 	AllowedScopes     []string `json:"allowedScopes,omitempty"`
 	AllowOutbound     *bool    `json:"allowOutbound,omitempty"`
@@ -35,6 +38,7 @@ func BoolPtr(v bool) *bool { return &v }
 func (p PeerTrust) Clone() PeerTrust {
 	cp := p
 	cp.Endpoints = slices.Clone(p.Endpoints)
+	cp.HubEndpoints = slices.Clone(p.HubEndpoints)
 	cp.AllowedScopes = slices.Clone(p.AllowedScopes)
 	if p.AllowOutbound != nil {
 		cp.AllowOutbound = BoolPtr(*p.AllowOutbound)
@@ -82,6 +86,24 @@ func (p PeerTrust) IsDirectionalEdge() bool {
 	return p.AllowOutbound != nil || p.AllowInbound != nil
 }
 
+func (p PeerTrust) DialEndpoints() []string {
+	return mergeEndpoints(p.HubEndpoints, p.Endpoints)
+}
+
+// Hub snapshots replace one another. Pairing and direct discovery have independent lifetimes.
+func (p *PeerTrust) MergeEndpoints(update PeerTrust) {
+	if update.UpdateFromHub != "" {
+		// Older versions stored Hub-created peers under the machine ID, with a single
+		// combined list. Locally paired peers have a separate node ID.
+		if p.HubEndpoints == nil && p.ID == update.UpdateFromHub {
+			p.Endpoints = nil
+		}
+		p.HubEndpoints = slices.Clone(update.HubEndpoints)
+		return
+	}
+	p.Endpoints = mergeEndpoints(update.Endpoints, p.Endpoints)
+}
+
 func mergeEndpoints(primary []string, extra []string) []string {
 	out := make([]string, 0, len(primary)+len(extra))
 	for _, list := range [][]string{primary, extra} {
@@ -111,7 +133,7 @@ func (m *MeshNode) UpsertTrustedPeerStrict(p PeerTrust) (PeerTrust, error) {
 	m.mu.Lock()
 	if existingID, hasSPKI := m.trustedBySPKI[spkiLower]; hasSPKI {
 		prev := m.trustedByID[existingID]
-		prev.Endpoints = mergeEndpoints(p.Endpoints, prev.Endpoints)
+		prev.MergeEndpoints(p)
 		if strings.TrimSpace(p.Name) != "" {
 			prev.Name = strings.TrimSpace(p.Name)
 		}
@@ -169,6 +191,7 @@ func (m *MeshNode) UpsertTrustedPeerStrict(p PeerTrust) (PeerTrust, error) {
 		OS:                strings.TrimSpace(p.OS),
 		SPKIFingerprint:   spkiLower,
 		Endpoints:         mergeEndpoints(p.Endpoints, nil),
+		HubEndpoints:      slices.Clone(p.HubEndpoints),
 		Isolated:          p.Isolated,
 		AllowedScopes:     slices.Clone(p.AllowedScopes),
 		AllowOutbound:     p.AllowOutbound,

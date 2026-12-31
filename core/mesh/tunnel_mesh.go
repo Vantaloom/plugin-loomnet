@@ -272,7 +272,7 @@ func (m *MeshNode) resolveNextTunnelHop(targetID string, visited []string) strin
 	}
 	m.mu.RLock()
 	for id, p := range m.trustedByID {
-		if p.Isolated || !p.OutboundAllowed() || !p.TransitAllowed() || len(p.Endpoints) == 0 || slices.Contains(visited, id) {
+		if p.Isolated || !p.OutboundAllowed() || !p.TransitAllowed() || len(p.DialEndpoints()) == 0 || slices.Contains(visited, id) {
 			continue
 		}
 		if _, exists := directMap[id]; !exists {

@@ -235,6 +235,9 @@ func (h *Handler) ConnectPeerTicket(
 		return nil, connect.NewError(connect.CodeInternal, uErr)
 	}
 	h.probeMu.Lock()
+	if cancel := h.probeCache[canonical.ID].cancel; cancel != nil {
+		cancel()
+	}
 	h.probeCache[canonical.ID] = cachedPeerProbe{online: true, rttMs: rtt, probedAtUnixMs: time.Now().UnixMilli()}
 	h.probeMu.Unlock()
 	h.routeBook.RecordSample(canonical.ID, "direct", true, rtt, 0, 0, time.Now().UnixMilli())
@@ -284,9 +287,7 @@ func (h *Handler) RemovePeerMachine(
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	h.meshNode.RemoveTrustedPeer(id)
-	h.probeMu.Lock()
-	delete(h.probeCache, id)
-	h.probeMu.Unlock()
+	h.clearProbe(id)
 	h.syncTrustedPeersToTransportsAsync()
 
 	h.publishFleetTopic()
@@ -325,9 +326,7 @@ func (h *Handler) SetMachineIsolation(
 	h.meshNode.UpsertTrustedPeer(*updatedPeer)
 	h.syncTrustedPeersToTransportsAsync()
 	if req.Msg.GetIsolated() {
-		h.probeMu.Lock()
-		delete(h.probeCache, id)
-		h.probeMu.Unlock()
+		h.clearProbe(id)
 	} else {
 		h.triggerAsyncProbe(*updatedPeer)
 	}
