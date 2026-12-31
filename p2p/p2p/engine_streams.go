@@ -78,7 +78,7 @@ func (e *Engine) acceptLoop(ln *quic.Listener) {
 	}
 }
 
-func (e *Engine) installWinningSession(peer TrustedPeer, pairing bool, conn *quic.Conn, auxClose func(), strategy string, rttMs uint32) error {
+func (e *Engine) installWinningSession(peer TrustedPeer, conn *quic.Conn, auxClose func(), strategy string, rttMs uint32) error {
 	tlsSPKI, spkiErr := loomwire.PeerSPKIFromTLS(conn.ConnectionState().TLS)
 	if spkiErr != nil || !strings.EqualFold(tlsSPKI, peer.SPKI) {
 		_ = conn.CloseWithError(1, "tls spki mismatch")
@@ -87,21 +87,14 @@ func (e *Engine) installWinningSession(peer TrustedPeer, pairing bool, conn *qui
 		}
 		return errors.New("p2p: authenticated TLS SPKI does not match capsule SPKI")
 	}
-	// 打洞期间可能刚被移除或隔离。只有正在手工配对的设备可以在这里登记。
+	// 已接受的手工配对在打洞前登记。握手期间撤销的权限不能再恢复。
 	canonical, known := e.TrustedPeerBySPKI(peer.SPKI)
-	var uErr error
-	switch {
-	case known && canonical.Isolated || !known && !pairing:
-		uErr = errUnapproved
-	case !known:
-		canonical, uErr = e.UpsertTrustedPeerStrict(peer)
-	}
-	if uErr != nil {
+	if !known || canonical.Isolated {
 		_ = conn.CloseWithError(1, "untrusted or isolated P2P peer")
 		if auxClose != nil {
 			auxClose()
 		}
-		return uErr
+		return errUnapproved
 	}
 	e.registerSession(canonical, conn, true, auxClose, strategy, rttMs)
 	return nil

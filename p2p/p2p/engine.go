@@ -32,6 +32,9 @@ type TrustedPeer struct {
 	AllowOutbound *bool
 	AllowInbound  *bool
 	AllowTransit  *bool
+	// Only for a newly accepted manual pairing, until QUIC succeeds or
+	// the coordinator provides an authoritative grant for this identity.
+	pendingPairings int
 }
 
 func BoolPtr(v bool) *bool { return &v }
@@ -62,7 +65,7 @@ type SessionState struct {
 	conn                *quic.Conn
 	outbound            bool
 	beat                *heartbeat.Beat
-	auxClose            func() // Non-nil only when won by a birthday-paradox auxiliary socket (closes both quic.Transport and UDP DemuxPacketConn)
+	auxClose            func() // Closes the winning auxiliary transport and UDP socket.
 }
 
 type EngineCallbacks struct {
@@ -315,6 +318,10 @@ func (e *Engine) CachedNAT() *loomnetp2pv1.NatProfile {
 }
 
 func (e *Engine) UpsertTrustedPeerStrict(p TrustedPeer) (TrustedPeer, error) {
+	return e.upsertPeer(p, false)
+}
+
+func (e *Engine) upsertPeer(p TrustedPeer, pairing bool) (TrustedPeer, error) {
 	spki := strings.ToLower(strings.TrimSpace(p.SPKI))
 	id := strings.TrimSpace(p.ID)
 	if id == "" || len(spki) != 64 {
@@ -327,6 +334,20 @@ func (e *Engine) UpsertTrustedPeerStrict(p TrustedPeer) (TrustedPeer, error) {
 	}
 	if existingID, hasSPKI := e.trustedBySPKI[spki]; hasSPKI {
 		prev := e.trustedByID[existingID]
+		if pairing {
+			if prev.Isolated {
+				e.mu.Unlock()
+				return TrustedPeer{}, errUnapproved
+			}
+			if prev.pendingPairings > 0 {
+				prev.pendingPairings++
+				e.trustedByID[existingID] = prev
+			}
+			e.mu.Unlock()
+			e.wakeQuarantinedPeer(spki)
+			return prev, nil
+		}
+		prev.pendingPairings = 0
 		if strings.TrimSpace(p.Name) != "" {
 			prev.Name = strings.TrimSpace(p.Name)
 		}
@@ -369,6 +390,10 @@ func (e *Engine) UpsertTrustedPeerStrict(p TrustedPeer) (TrustedPeer, error) {
 	}
 	p.ID = id
 	p.SPKI = spki
+	p.pendingPairings = 0
+	if pairing {
+		p.pendingPairings = 1
+	}
 	if len(p.AllowedScopes) == 0 {
 		p.AllowedScopes = []string{"*"}
 	}
@@ -379,6 +404,24 @@ func (e *Engine) UpsertTrustedPeerStrict(p TrustedPeer) (TrustedPeer, error) {
 		e.wakeQuarantinedPeer(spki)
 	}
 	return p, nil
+}
+
+func (e *Engine) finishPairing(peer TrustedPeer, connected bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	current := e.trustedByID[peer.ID]
+	if current.SPKI != peer.SPKI || current.pendingPairings == 0 {
+		return
+	}
+	current.pendingPairings--
+	if connected {
+		current.pendingPairings = 0
+	} else if current.pendingPairings == 0 {
+		delete(e.trustedByID, peer.ID)
+		delete(e.trustedBySPKI, peer.SPKI)
+		return
+	}
+	e.trustedByID[peer.ID] = current
 }
 
 func (e *Engine) UpsertTrustedPeer(p TrustedPeer) {
@@ -402,6 +445,7 @@ func (e *Engine) SyncTrustedPeers(peers []TrustedPeer, selfName, selfRole string
 			continue
 		}
 		p.SPKI = spki
+		p.pendingPairings = 0
 		if len(p.AllowedScopes) == 0 {
 			p.AllowedScopes = []string{"*"}
 		}
@@ -411,8 +455,13 @@ func (e *Engine) SyncTrustedPeers(peers []TrustedPeer, selfName, selfRole string
 			toDrop = append(toDrop, p.ID)
 		}
 	}
-	for oldID := range e.trustedByID {
+	for oldID, old := range e.trustedByID {
 		if _, ok := nextByID[oldID]; !ok {
+			if old.pendingPairings > 0 && nextBySPKI[old.SPKI] == "" {
+				nextByID[oldID] = old
+				nextBySPKI[old.SPKI] = oldID
+				continue
+			}
 			toDrop = append(toDrop, oldID)
 		}
 	}

@@ -108,11 +108,17 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 	// Pre-register peer trust in memory so if the remote peer's inbound QUIC ClientHello wins the race,
 	// `acceptLoop` -> `serveConn` immediately authenticates and adopts the inbound `*quic.Conn`!
 	if opts.Pairing {
-		canonicalPeer, uErr := e.UpsertTrustedPeerStrict(peer)
+		canonicalPeer, uErr := e.upsertPeer(peer, true)
 		if uErr != nil {
 			return nil, uErr
 		}
 		peer = canonicalPeer
+		if peer.pendingPairings > 0 {
+			defer func() {
+				conn, _ := e.ActiveConn(peer.ID)
+				e.finishPairing(peer, conn != nil)
+			}()
+		}
 	}
 
 	// Fast check if an inbound QUIC connection from `peer.ID` already completed!
@@ -371,7 +377,7 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 			})
 		}
 		rtt := max(1, uint32(time.Since(t0).Milliseconds()))
-		if err := e.installWinningSession(peer, opts.Pairing, conn, auxClose, hit.strategy, rtt); err != nil {
+		if err := e.installWinningSession(peer, conn, auxClose, hit.strategy, rtt); err != nil {
 			return nil, err
 		}
 		return &PunchResult{

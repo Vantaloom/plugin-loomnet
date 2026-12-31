@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -325,7 +326,11 @@ func TestEndToEndStunDemuxSignedCapsuleHolePunchAndQuicRPC(t *testing.T) {
 	}
 	defer hA.Close()
 
+	var answerDelivered atomic.Bool
 	hB, err := NewHandler(ctx, t.TempDir(), Options{
+		PassUDP: func(dst *net.UDPAddr) bool {
+			return answerDelivered.Load() || dst.String() == stun1 || dst.String() == stun2
+		},
 		KernelURL:          kernB.URL,
 		InternalToken:      "tok-b",
 		DefaultStunServers: []string{stun1, stun2},
@@ -367,6 +372,23 @@ func TestEndToEndStunDemuxSignedCapsuleHolePunchAndQuicRPC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptP2POfferCapsule failed: %v", err)
 	}
+
+	// Simulate the periodic coordinator refresh before the answer is pasted.
+	for {
+		if _, ok := hB.engine.TrustedPeerBySPKI(idA.SPKIFingerprint); ok {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("accepted peer never registered")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	hB.engine.SyncTrustedPeers(nil, "", "")
+	if _, ok := hB.engine.TrustedPeerBySPKI(idA.SPKIFingerprint); !ok {
+		t.Fatal("coordinator refresh interrupted a pending pairing")
+	}
+	answerDelivered.Store(true)
 
 	// Step 3: Node A completes handshake with Node B's Answer capsule -> UDP punch + SPKI-pinned QUIC TLS 1.3 mTLS!
 	doneRes, err := hA.CompleteP2PHandshake(ctx, connect.NewRequest(&loomnetp2pv1.CompleteP2PHandshakeRequest{
