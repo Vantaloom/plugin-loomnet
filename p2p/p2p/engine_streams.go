@@ -87,17 +87,7 @@ func (e *Engine) installWinningSession(peer TrustedPeer, conn *quic.Conn, auxClo
 		}
 		return errors.New("p2p: authenticated TLS SPKI does not match capsule SPKI")
 	}
-	// 已接受的手工配对在打洞前登记。握手期间撤销的权限不能再恢复。
-	canonical, known := e.TrustedPeerBySPKI(peer.SPKI)
-	if !known || canonical.Isolated {
-		_ = conn.CloseWithError(1, "untrusted or isolated P2P peer")
-		if auxClose != nil {
-			auxClose()
-		}
-		return errUnapproved
-	}
-	e.registerSession(canonical, conn, true, auxClose, strategy, rttMs)
-	return nil
+	return e.registerSession(peer.SPKI, conn, true, auxClose, strategy, rttMs)
 }
 
 // 同时打洞时双方约定优先由指纹较小的一端拨号，选中同一条连接。
@@ -105,12 +95,21 @@ func preferOutboundDial(self, peer string) bool {
 	return strings.ToLower(self) < strings.ToLower(peer)
 }
 
-func (e *Engine) registerSession(peer TrustedPeer, conn *quic.Conn, outbound bool, auxClose func(), strategy string, rttMs uint32) {
+func (e *Engine) registerSession(spki string, conn *quic.Conn, outbound bool, auxClose func(), strategy string, rttMs uint32) error {
+	// 先查当前授权，再取得会话锁。之后的撤销必定能看到并关闭本次连接。
 	e.mu.RLock()
+	peer, known := e.trustedByID[e.trustedBySPKI[spki]]
+	if !known || peer.Isolated {
+		e.mu.RUnlock()
+		_ = conn.CloseWithError(1, "untrusted or isolated P2P peer")
+		if auxClose != nil {
+			auxClose()
+		}
+		return errUnapproved
+	}
 	preferOutbound := preferOutboundDial(e.identity.SPKIFingerprint, peer.SPKI)
-	e.mu.RUnlock()
-
 	e.sessMu.Lock()
+	e.mu.RUnlock()
 	old := e.sessions[peer.ID]
 	if old != nil && old.conn != nil && old.conn.Context().Err() == nil {
 		if old.outbound == outbound || old.outbound == preferOutbound {
@@ -119,7 +118,7 @@ func (e *Engine) registerSession(peer TrustedPeer, conn *quic.Conn, outbound boo
 			if auxClose != nil {
 				auxClose()
 			}
-			return
+			return nil
 		}
 	}
 	session := &SessionState{
@@ -157,6 +156,7 @@ func (e *Engine) registerSession(peer TrustedPeer, conn *quic.Conn, outbound boo
 	if e.cbs.OnPeerConnected != nil {
 		e.cbs.OnPeerConnected(peer, session.RemoteAddr, strategy, session.RTTMs)
 	}
+	return nil
 }
 
 func (e *Engine) serveStreams(conn *quic.Conn, spkiLower string) {
@@ -213,14 +213,7 @@ func (e *Engine) serveConn(conn *quic.Conn, defaultStrategy string) {
 	}
 	spkiLower := strings.ToLower(peerSPKI)
 
-	e.mu.RLock()
-	id, trusted := e.trustedBySPKI[spkiLower]
-	var peer TrustedPeer
-	if trusted {
-		peer = e.trustedByID[id]
-	}
-	e.mu.RUnlock()
-
+	_, trusted := e.TrustedPeerBySPKI(spkiLower)
 	var adoptedSignal chan struct{}
 	if !trusted {
 		// Responder B often finishes hole-punching & dials QUIC TLS 1.3 into Offerer A while the user is still
@@ -254,23 +247,9 @@ func (e *Engine) serveConn(conn *quic.Conn, defaultStrategy string) {
 			_ = conn.CloseWithError(1, "untrusted P2P peer timeout")
 			return
 		}
-		e.mu.RLock()
-		id, trusted = e.trustedBySPKI[spkiLower]
-		if trusted {
-			peer = e.trustedByID[id]
-		}
-		e.mu.RUnlock()
 		defaultStrategy = "pre-punched-inbound"
 	}
-	if !trusted || peer.Isolated {
-		if adoptedSignal != nil {
-			close(adoptedSignal)
-		}
-		_ = conn.CloseWithError(1, "untrusted or isolated P2P peer")
-		return
-	}
-
-	e.registerSession(peer, conn, false, nil, defaultStrategy, 5)
+	_ = e.registerSession(spkiLower, conn, false, nil, defaultStrategy, 5)
 	if adoptedSignal != nil {
 		close(adoptedSignal)
 	}

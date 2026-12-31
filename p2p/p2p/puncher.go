@@ -86,16 +86,14 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 		return nil, errors.New("cannot punch P2P tunnel to self")
 	}
 	// 批准过的设备只用登记好的那份权限，连接码里的不算。
-	peer, known := e.TrustedPeerBySPKI(peerSPKI)
-	if known && peer.Isolated || !known && !opts.Pairing {
-		return nil, errUnapproved
-	}
-	if !known {
+	var peer TrustedPeer
+	if opts.Pairing {
 		peerName := strings.TrimSpace(opts.CustomPeerName)
 		if peerName == "" {
 			peerName = opts.RemoteCapsule.Card.Name
 		}
-		peer = TrustedPeer{
+		// 登记和查询共用一次加锁，避免把刚被撤销的旧授权写回。
+		canonical, err := e.upsertPeer(TrustedPeer{
 			ID:            opts.RemoteCapsule.Card.NodeID,
 			Name:          peerName,
 			Role:          opts.RemoteCapsule.Card.Role,
@@ -103,21 +101,19 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 			SPKI:          peerSPKI,
 			Endpoints:     slices.Clone(opts.RemoteCapsule.Candidates),
 			AllowedScopes: []string{"*"},
+		}, true)
+		if err != nil {
+			return nil, err
 		}
-	}
-	// Pre-register peer trust in memory so if the remote peer's inbound QUIC ClientHello wins the race,
-	// `acceptLoop` -> `serveConn` immediately authenticates and adopts the inbound `*quic.Conn`!
-	if opts.Pairing {
-		canonicalPeer, uErr := e.upsertPeer(peer, true)
-		if uErr != nil {
-			return nil, uErr
-		}
-		peer = canonicalPeer
+		peer = canonical
 		if peer.pendingPairings > 0 {
-			defer func() {
-				conn, _ := e.ActiveConn(peer.ID)
-				e.finishPairing(peer, conn != nil)
-			}()
+			defer e.finishPairing(peer)
+		}
+	} else {
+		var known bool
+		peer, known = e.TrustedPeerBySPKI(peerSPKI)
+		if !known || peer.Isolated {
+			return nil, errUnapproved
 		}
 	}
 
@@ -276,7 +272,7 @@ func (e *Engine) ExecuteHolePunch(ctx context.Context, opts PunchOptions) (*Punc
 	// Some paths pass QUIC while filtering the small custom probe. Only the
 	// approved initiator may try the exact public mapping in the signed answer.
 	var mappedDial <-chan time.Time
-	if mapped != nil && known && peer.OutboundAllowed() && !opts.Pairing &&
+	if mapped != nil && peer.OutboundAllowed() && !opts.Pairing &&
 		opts.RemoteCapsule.Kind == "answer" && isConeOrOpen(opts.RemoteCapsule.NatBehavior) {
 		mappedDial = time.After(1200 * time.Millisecond)
 	}

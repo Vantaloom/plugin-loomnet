@@ -406,7 +406,7 @@ func (e *Engine) upsertPeer(p TrustedPeer, pairing bool) (TrustedPeer, error) {
 	return p, nil
 }
 
-func (e *Engine) finishPairing(peer TrustedPeer, connected bool) {
+func (e *Engine) finishPairing(peer TrustedPeer) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	current := e.trustedByID[peer.ID]
@@ -414,7 +414,7 @@ func (e *Engine) finishPairing(peer TrustedPeer, connected bool) {
 		return
 	}
 	current.pendingPairings--
-	if connected {
+	if conn, session := e.ActiveConn(peer.ID); conn != nil && session.SPKI == peer.SPKI {
 		current.pendingPairings = 0
 	} else if current.pendingPairings == 0 {
 		delete(e.trustedByID, peer.ID)

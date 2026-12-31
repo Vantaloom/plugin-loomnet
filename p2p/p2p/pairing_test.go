@@ -20,11 +20,11 @@ func TestPendingPairingsRespectCoordinatorGrants(t *testing.T) {
 
 	first, second := start(), start()
 	e.SyncTrustedPeers(nil, "", "")
-	e.finishPairing(first, false)
+	e.finishPairing(first)
 	if _, ok := e.TrustedPeerBySPKI(peer.SPKI); !ok {
 		t.Fatal("one cancellation interrupted the other pending offer")
 	}
-	e.finishPairing(second, false)
+	e.finishPairing(second)
 	if _, ok := e.TrustedPeerByID(peer.ID); ok {
 		t.Fatal("last cancellation left temporary trust behind")
 	}
@@ -33,7 +33,7 @@ func TestPendingPairingsRespectCoordinatorGrants(t *testing.T) {
 	isolated := peer
 	isolated.Isolated = true
 	e.SyncTrustedPeers([]TrustedPeer{isolated}, "", "")
-	e.finishPairing(pending, true)
+	e.finishPairing(pending)
 	if _, err := e.upsertPeer(peer, true); err != errUnapproved {
 		t.Fatal("pairing overrode isolation")
 	}
@@ -41,7 +41,7 @@ func TestPendingPairingsRespectCoordinatorGrants(t *testing.T) {
 	e.SyncTrustedPeers([]TrustedPeer{peer}, "", "")
 	known := start()
 	e.SyncTrustedPeers(nil, "", "")
-	e.finishPairing(known, true)
+	e.finishPairing(known)
 	if _, ok := e.TrustedPeerBySPKI(peer.SPKI); ok {
 		t.Fatal("pairing restored a revoked grant")
 	}
