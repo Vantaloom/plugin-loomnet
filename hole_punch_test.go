@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,7 +180,9 @@ func TestBothEndsReportLostConnection(t *testing.T) {
 	t.Parallel()
 	hub := hubtest.Start(t)
 	hub.Apart = true
-	a, b := newComputer(t, hub, "甲", nil), newComputer(t, hub, "乙", nil)
+	var offline atomic.Bool
+	pass := func(*net.UDPAddr) bool { return !offline.Load() }
+	a, b := newComputer(t, hub, "甲", pass), newComputer(t, hub, "乙", pass)
 	approve(t, hub, a, b)
 	until(t, "两端未建立连接", 35*time.Second, func() bool {
 		for _, c := range []*computer{a, b} {
@@ -204,6 +207,9 @@ func TestBothEndsReportLostConnection(t *testing.T) {
 	hub.Refuse = "target-offline"
 	hub.Relayed = nil
 	hub.Unlock()
+	// 同时打洞的另一条连接可能还在握手。模拟持续断网，避免它在下一次同步前接手。
+	offline.Store(true)
+	a.p2p.Engine().DisconnectPeer(a.snapshot().OutboundEdges[0].ToNodeId)
 	b.p2p.Engine().DisconnectPeer(b.snapshot().InboundEdges[0].FromNodeId)
 	until(t, "连接断开后没有收到双方的恢复请求", 20*time.Second, func() bool {
 		hub.Lock()
