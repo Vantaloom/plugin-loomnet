@@ -108,6 +108,7 @@ function DeviceList({ targetNodeId, snap }: { targetNodeId: string; snap: LoomNe
         peers.map((peer) => (
           <DeviceRow
             key={peer.id}
+            snapshot={snap}
             targetNodeId={targetNodeId}
             peer={peer}
             outbound={snap?.outboundEdges.find((e) => e.toNodeId === peer.id)}

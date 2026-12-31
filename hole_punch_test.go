@@ -136,6 +136,15 @@ func approve(t *testing.T, hub *hubtest.Hub, from, to *computer) {
 	hub.Push(to.hubID, hubtest.Frame{Type: "directional-edge-updated"})
 }
 
+func (c *computer) attempts(t *testing.T, peerID string) []*loomnetp2pv1.P2PAttempt {
+	t.Helper()
+	res, err := c.p2p.GetP2PSnapshot(t.Context(), connect.NewRequest(&loomnetp2pv1.GetP2PSnapshotRequest{DiagnosticsPeerId: peerID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Msg.GetDiagnostics().GetAttempts()
+}
+
 func TestApprovedComputersConnectByThemselves(t *testing.T) {
 	t.Parallel()
 	hub := hubtest.Start(t)
@@ -155,6 +164,24 @@ func TestApprovedComputersConnectByThemselves(t *testing.T) {
 	if string(body) != "这里是 乙" {
 		t.Fatalf("得到 %q", body)
 	}
+	if !slices.ContainsFunc(a.p2p.Engine().SessionEvidence(edge.GetToNodeId()), func(s *loomnetp2pv1.P2PSessionEvidence) bool {
+		return s.FirstRequestMs > 0 && s.FirstRequestResult == "response"
+	}) {
+		t.Fatal("首个远端响应没有留在连接记录里")
+	}
+	until(t, "双方的连接记录未匹配", 5*time.Second, func() bool {
+		for _, out := range a.attempts(t, edge.GetToNodeId()) {
+			if out.Outcome != "success" || out.Inbound || out.OfferUnixMs == 0 {
+				continue
+			}
+			for _, in := range b.attempts(t, b.snapshot().GetInboundEdges()[0].GetFromNodeId()) {
+				if in.Inbound && in.OfferUnixMs == out.OfferUnixMs && in.Outcome == "success" && in.ConnectedPath != "" {
+					return true
+				}
+			}
+		}
+		return false
+	})
 
 	// 只批准了甲连乙。乙借着同一条连接回来用甲，要被拒绝。
 	spkiA := ""
@@ -209,8 +236,14 @@ func TestBothEndsReportLostConnection(t *testing.T) {
 	hub.Unlock()
 	// 同时打洞的另一条连接可能还在握手。模拟持续断网，避免它在下一次同步前接手。
 	offline.Store(true)
-	a.p2p.Engine().DisconnectPeer(a.snapshot().OutboundEdges[0].ToNodeId)
+	peerID := a.snapshot().OutboundEdges[0].ToNodeId
+	a.p2p.Engine().DisconnectPeer(peerID)
 	b.p2p.Engine().DisconnectPeer(b.snapshot().InboundEdges[0].FromNodeId)
+	until(t, "断开后丢失了线路记录", 5*time.Second, func() bool {
+		return slices.ContainsFunc(a.p2p.Engine().SessionEvidence(peerID), func(s *loomnetp2pv1.P2PSessionEvidence) bool {
+			return s.ClosedMs > 0 && s.CloseReason != ""
+		})
+	})
 	until(t, "连接断开后没有收到双方的恢复请求", 20*time.Second, func() bool {
 		hub.Lock()
 		defer hub.Unlock()
@@ -269,6 +302,11 @@ func TestReceiverCanRequestReconnectDuringBackoff(t *testing.T) {
 	if len(b.snapshot().GetOutboundEdges()) != 0 {
 		t.Fatal("重试改变了访问方向")
 	}
+	until(t, "恢复后应同时保留上轮拒绝与本轮成功", 5*time.Second, func() bool {
+		records := a.attempts(t, a.snapshot().GetOutboundEdges()[0].GetToNodeId())
+		return slices.ContainsFunc(records, func(r *loomnetp2pv1.P2PAttempt) bool { return r.Outcome == "target-offline" }) &&
+			slices.ContainsFunc(records, func(r *loomnetp2pv1.P2PAttempt) bool { return r.Outcome == "success" })
+	})
 	hub.Lock()
 	defer hub.Unlock()
 	for _, f := range hub.Relayed {
@@ -346,6 +384,20 @@ func TestPunchFailuresNameTheCause(t *testing.T) {
 			until(t, "原因不对", 60*time.Second, func() bool {
 				ok, code, params := a.link()
 				return !ok && code == c.want && params == c.params
+			})
+			until(t, "诊断未保留失败阶段", 5*time.Second, func() bool {
+				for _, r := range a.attempts(t, a.snapshot().GetOutboundEdges()[0].GetToNodeId()) {
+					if r.Outcome != string(c.want) {
+						continue
+					}
+					if c.refuse != "" {
+						return r.Stage == "signal" && len(r.Paths) == 0
+					}
+					return r.Stage == "probe" && slices.ContainsFunc(r.Paths, func(p *loomnetp2pv1.P2PProbeStats) bool {
+						return p.Sent+p.SendErrors > 0 && p.Received+p.Acknowledgements == 0
+					})
+				}
+				return false
 			})
 		})
 	}

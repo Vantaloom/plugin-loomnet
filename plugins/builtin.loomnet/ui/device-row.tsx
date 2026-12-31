@@ -1,6 +1,6 @@
 import * as React from "react"
 import { ChevronRightIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react"
-import type { LoomDirectionalEdge, LoomMachineNode } from "@vantaloom/contracts"
+import type { LoomDirectionalEdge, LoomMachineNode, LoomNetSnapshot } from "@vantaloom/contracts"
 
 import { Button } from "@vantaloom/ui/components/button"
 import { OptionSelect } from "@vantaloom/ui/components/option-select"
@@ -15,6 +15,7 @@ import { mapProtoTransport } from "./api"
 import { deviceState, type DeviceState } from "./device-state"
 import { NS } from "./i18n"
 import { ReconnectButton } from "./reconnect-button"
+import { ConnectionDiagnostics } from "./connection-diagnostics"
 import { transportText } from "./transport-text"
 import {
   formatTrafficBytes,
@@ -30,6 +31,7 @@ const STATE_TAG: Record<Exclude<DeviceState["kind"], "failed">, { tone: CheckTon
 }
 
 export function DeviceRow({
+  snapshot,
   targetNodeId,
   peer,
   outbound,
@@ -43,6 +45,7 @@ export function DeviceRow({
   onRemove,
 }: {
   targetNodeId: string
+  snapshot: LoomNetSnapshot | null
   peer: LoomMachineNode
   outbound: LoomDirectionalEdge | undefined
   inbound: LoomDirectionalEdge | undefined
@@ -143,6 +146,7 @@ export function DeviceRow({
               </Button>
             </div>
           </div>
+          {snapshot && <ConnectionDiagnostics snapshot={snapshot} peer={peer} targetNodeId={targetNodeId} />}
           {why?.detail ? <div className="font-mono text-caption break-words text-muted-foreground">{why.detail}</div> : null}
           <div className="truncate font-mono text-caption text-muted-foreground">
             {[peer.id, peer.os, peer.spkiFingerprint ? `${peer.spkiFingerprint.slice(0, 16)}…` : ""].filter(Boolean).join(" · ")}

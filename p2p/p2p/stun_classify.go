@@ -128,14 +128,12 @@ func ClassifyWitnessSamples(
 	valid []WitnessObservation,
 	localPort uint32,
 	localIPv4s []string,
-	localCGNAT bool,
 	hasIPv6GUA bool,
 	localCands []string,
 	witnessProto []*loomnetp2pv1.StunWitnessSample,
 	nowMs int64,
 ) *loomnetp2pv1.NatProfile {
 	prof := &loomnetp2pv1.NatProfile{
-		CgnatDetected:    localCGNAT,
 		Ipv6GuaAvailable: hasIPv6GUA,
 		LocalCandidates:  localCands,
 		Witnesses:        witnessProto,
@@ -165,7 +163,7 @@ func ClassifyWitnessSamples(
 	}
 
 	// Check Open Internet (no NAT: public mapped IP is directly assigned to local NIC & port preserved)
-	if slices.Contains(localIPv4s, primaryIP) && uint32(primaryPort) == localPort {
+	if !prof.CgnatDetected && slices.Contains(localIPv4s, primaryIP) && uint32(primaryPort) == localPort {
 		prof.Behavior = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_OPEN_INTERNET
 		prof.BehaviorLabel = "公网直通 (Open Internet)"
 		return prof
@@ -183,13 +181,10 @@ func ClassifyWitnessSamples(
 	}
 
 	if sameIP && samePort {
-		if prof.CgnatDetected {
-			prof.Behavior = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_CGNAT_PBA
-			prof.BehaviorLabel = "运营商级 CGNAT (端点无关锥形)"
-		} else {
-			prof.Behavior = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_ENDPOINT_INDEPENDENT_CONE
-			prof.BehaviorLabel = "端点无关锥形 NAT (EIM Cone · 易穿透)"
-		}
+		// A shared address on an unrelated adapter says nothing about the STUN
+		// route. A constant mapping also provides no evidence of a port block.
+		prof.Behavior = loomnetp2pv1.NatBehaviorClass_NAT_BEHAVIOR_CLASS_ENDPOINT_INDEPENDENT_CONE
+		prof.BehaviorLabel = "端点无关锥形 NAT (EIM Cone · 易穿透)"
 		return prof
 	}
 
