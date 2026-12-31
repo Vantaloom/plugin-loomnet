@@ -19,6 +19,21 @@ export const PUNCH_DIAGNOSTICS: DiagnosticEntry = {
       summary.push(t(NS, latest.inbound ? "diag.inbound" : "diag.outbound"))
       if ("probe" in latest.stageMs) {
         summary.push(t(NS, "diag.counts", { ...totals, rejected: latest.rejected }))
+        const window = latest.probeWindow
+        if (window) {
+          summary.push(t(NS, "diag.socket", {
+            packets: window.socketPackets, punch: window.punchPackets,
+            unmatched: window.unmatchedPackets, malformed: window.malformedPackets,
+          }))
+          if (window.mappedSent || window.predictedSent) {
+            summary.push(t(NS, "diag.targets", { mapped: window.mappedSent, predicted: window.predictedSent }))
+          }
+          if (window.mappingChanged) summary.push(t(NS, "diag.remapped"))
+          if (window.mappingCheck === "no-reply") summary.push(t(NS, "diag.stunMiss"))
+          if (window.routeComparison === "different-source") summary.push(t(NS, "diag.splitRoute"))
+          if (window.mappedDialError) summary.push(t(NS, "diag.mappedFailed"))
+          else if (window.mappedDial && latest.outcome === "success") summary.push(t(NS, "diag.mappedConnected"))
+        }
       }
       if (latest.connectedPath === "shared") summary.push(t(NS, "diag.shared"))
     }

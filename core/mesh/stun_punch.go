@@ -325,7 +325,8 @@ func (m *MeshNode) ensurePeerConnForQos(ctx context.Context, peerID string, urge
 		return existing, nil
 	}
 	// If peer is behind NAT and dialed in, reuse the active inbound connection when no outbound endpoints exist!
-	if len(peer.Endpoints) == 0 {
+	endpoints := peer.DialEndpoints()
+	if len(endpoints) == 0 {
 		if inb, ok := fallbackPool[peerID]; ok && inb.Context().Err() == nil {
 			m.connMu.Unlock()
 			return inb, nil
@@ -334,7 +335,7 @@ func (m *MeshNode) ensurePeerConnForQos(ctx context.Context, peerID string, urge
 	m.connMu.Unlock()
 
 	var lastErr error
-	for _, ep := range peer.Endpoints {
+	for _, ep := range endpoints {
 		dCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		t0 := time.Now()
 		conn, err := m.dialQUIC(dCtx, ep, peer.SPKIFingerprint)

@@ -116,7 +116,7 @@ func (h *Handler) reconcileHubTopologyLocked(ctx context.Context) error {
 					peerSPKIByHubID[pm.ID] = fp
 				}
 				var pEps []string
-				if json.Unmarshal(pm.OverlayEndpoints, &pEps) == nil && len(pEps) > 0 {
+				if json.Unmarshal(pm.OverlayEndpoints, &pEps) == nil && pEps != nil {
 					peerEndpointsByHubID[pm.ID] = pEps
 				}
 			}
@@ -145,7 +145,7 @@ func (h *Handler) reconcileHubTopologyLocked(ctx context.Context) error {
 	for _, m := range topo.Machines {
 		fp := strings.ToLower(strings.TrimSpace(firstNonEmptyLoomStr(m.SPKIFingerprint, m.OverlayFingerprint, peerSPKIByHubID[m.ID])))
 		m.SPKIFingerprint = fp
-		if len(m.OverlayEndpoints) == 0 {
+		if m.OverlayEndpoints == nil && peerSPKIByHubID[m.ID] == fp {
 			m.OverlayEndpoints = peerEndpointsByHubID[m.ID]
 		}
 		byHubID[m.ID] = m
@@ -276,7 +276,20 @@ func (h *Handler) ensureInboundPromptFromHub(cur persistedLoomState, src hubPeer
 	}
 	for _, pr := range cur.PendingPrompts {
 		if strings.EqualFold(pr.FromSPKI, src.SPKIFingerprint) {
-			return false
+			if !strings.HasPrefix(pr.RequestID, "hub-") || src.OverlayEndpoints == nil ||
+				(pr.FromHubID == src.ID && slices.Equal(pr.FromEndpoints, src.OverlayEndpoints)) {
+				return false
+			}
+			_, _, err := h.store.Update(0, func(s persistedLoomState) (persistedLoomState, error) {
+				for i := range s.PendingPrompts {
+					if s.PendingPrompts[i].RequestID == pr.RequestID {
+						s.PendingPrompts[i].FromHubID = src.ID
+						s.PendingPrompts[i].FromEndpoints = slices.Clone(src.OverlayEndpoints)
+					}
+				}
+				return s, nil
+			})
+			return err == nil
 		}
 	}
 	nodeID := firstNonEmptyLoomStr(localPeerID, src.ID)
@@ -288,6 +301,7 @@ func (h *Handler) ensureInboundPromptFromHub(cur persistedLoomState, src hubPeer
 	prompt := persistedInboundPrompt{
 		RequestID:         "hub-" + randomShortHex(6),
 		FromNodeID:        nodeID,
+		FromHubID:         src.ID,
 		FromNodeName:      firstNonEmptyLoomStr(src.Name, edge.FromMachineName, nodeID),
 		FromOS:            osLabel,
 		FromSPKI:          src.SPKIFingerprint,
@@ -303,6 +317,15 @@ func (h *Handler) ensureInboundPromptFromHub(cur persistedLoomState, src hubPeer
 		}
 		return s, nil
 	})
+	return true
+}
+
+func (m hubPeerInfoDTO) refreshEndpoints(p *mesh.PeerTrust) bool {
+	if m.OverlayEndpoints == nil || m.ID == "" || (p.HubEndpoints != nil && slices.Equal(p.HubEndpoints, m.OverlayEndpoints)) {
+		return false
+	}
+	p.UpdateFromHub = m.ID
+	p.HubEndpoints = slices.Clone(m.OverlayEndpoints)
 	return true
 }
 
@@ -324,14 +347,20 @@ func (h *Handler) reconcileOutboundEdgeFromHub(ctx context.Context, selfHubID st
 		scopesKeep = existing.AllowedScopes
 	}
 	allowOut := edge.AuthState != "denied"
-	needUpsert := existing == nil || existing.PublicPin != edge.PinnedVia || existing.OutboundAuthState != edge.AuthState || existing.OutboundAllowed() != allowOut || (len(existing.Endpoints) == 0 && len(dst.OverlayEndpoints) > 0)
+	var addresses mesh.PeerTrust
+	if existing != nil {
+		addresses.HubEndpoints = existing.HubEndpoints
+	}
+	refreshed := dst.refreshEndpoints(&addresses)
+	needUpsert := existing == nil || existing.PublicPin != edge.PinnedVia || existing.OutboundAuthState != edge.AuthState || existing.OutboundAllowed() != allowOut || refreshed
 	if needUpsert {
 		peerRec := mesh.PeerTrust{
 			ID:                nodeID,
 			Name:              firstNonEmptyLoomStr(dst.Name, edge.ToMachineName, nodeID),
 			OS:                strings.Trim(dst.Platform+"/"+dst.Arch, "/"),
 			SPKIFingerprint:   dst.SPKIFingerprint,
-			Endpoints:         slices.Clone(dst.OverlayEndpoints),
+			HubEndpoints:      addresses.HubEndpoints,
+			UpdateFromHub:     addresses.UpdateFromHub,
 			AllowedScopes:     scopesKeep,
 			AllowOutbound:     mesh.BoolPtr(allowOut),
 			AllowInbound:      mesh.BoolPtr(inboundKeep),

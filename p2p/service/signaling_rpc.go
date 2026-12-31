@@ -39,7 +39,7 @@ func (h *Handler) CreateP2POfferCapsule(ctx context.Context, _ *connect.Request[
 	h.mu.Lock()
 	h.pendingOffers[capObj.SessionID] = pendingOfferRecord{
 		offer:         capObj,
-		hmacSecret:    hmacSecret,
+		profile:       prof,
 		unregPrePunch: unreg,
 		expiresUnixMs: expMs,
 	}
@@ -80,8 +80,6 @@ func (h *Handler) AcceptP2POfferCapsule(ctx context.Context, req *connect.Reques
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 
-	hmacSecret := p2p.DerivePunchHMACKey(offer.SessionID, offer.Card.SPKI, offer.PunchNonceHex)
-	cur, _ := h.store.Get()
 	customName := strings.TrimSpace(req.Msg.GetCustomName())
 
 	// Immediately launch background hole-puncher on B (up to 6m window until capsule expiry) so B's NAT punches stay warm while user copies Answer back to A!
@@ -94,16 +92,7 @@ func (h *Handler) AcceptP2POfferCapsule(ctx context.Context, req *connect.Reques
 		pCtx, cancel := context.WithTimeout(h.rootCtx, win)
 		defer cancel()
 		for pCtx.Err() == nil {
-			res, pErr := h.engine.ExecuteHolePunch(pCtx, p2p.PunchOptions{
-				SessionID:            offerCap.SessionID,
-				HMACSecret:           hmacSecret,
-				RemoteCapsule:        offerCap,
-				CustomPeerName:       customName,
-				Pairing:              true,
-				EnableIPv6:           cur.EnableIPv6,
-				EnableBirthday:       cur.EnableBirthdayParadox,
-				BirthdaySocketBudget: cur.BirthdaySocketBudget,
-			})
+			res, pErr := h.pairWithCapsule(pCtx, offerCap, offerCap, prof, customName)
 			if pErr != nil || res == nil {
 				return
 			}
@@ -172,19 +161,9 @@ func (h *Handler) CompleteP2PHandshake(ctx context.Context, req *connect.Request
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("answer capsule is bound to a different machine SPKI"))
 	}
 
-	cur, _ := h.store.Get()
 	pCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	res, err := h.engine.ExecuteHolePunch(pCtx, p2p.PunchOptions{
-		SessionID:            ans.SessionID,
-		HMACSecret:           rec.hmacSecret,
-		RemoteCapsule:        *ans,
-		CustomPeerName:       req.Msg.GetCustomName(),
-		Pairing:              true,
-		EnableIPv6:           cur.EnableIPv6,
-		EnableBirthday:       cur.EnableBirthdayParadox,
-		BirthdaySocketBudget: cur.BirthdaySocketBudget,
-	})
+	res, err := h.pairWithCapsule(pCtx, rec.offer, *ans, rec.profile, req.Msg.GetCustomName())
 	if err != nil {
 		return connect.NewResponse(&loomnetp2pv1.CompleteP2PHandshakeResponse{
 			Connected:    false,
@@ -201,4 +180,16 @@ func (h *Handler) CompleteP2PHandshake(ctx context.Context, req *connect.Request
 		RttMs:        res.RTTMs,
 		Snapshot:     h.buildP2PSnapshot(),
 	}), nil
+}
+
+func (h *Handler) pairWithCapsule(ctx context.Context, offer, remote p2p.SignedCapsule, prof *loomnetp2pv1.NatProfile, name string) (*p2p.PunchResult, error) {
+	attempt := h.startAttempt(remote.Card.NodeID, remote.Kind == "offer", true)
+	attempt.Network(offer.Card.TimestampUnixMs, prof.GetBehavior(), remote.NatBehavior)
+	attempt.Mapping(prof, false)
+	opts := h.punchOptions(offer, remote, prof, attempt)
+	opts.Pairing = true
+	opts.CustomPeerName = name
+	res, err := h.engine.ExecuteHolePunch(ctx, opts)
+	attempt.Finish(res, err)
+	return res, err
 }

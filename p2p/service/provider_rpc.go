@@ -224,11 +224,15 @@ func (h *Handler) SyncTrustedPeers(_ context.Context, req *connect.Request[loomn
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("restricted to builtin.loomnet"))
 	}
 	h.engine.SyncTrustedPeers(protoPeersToP2p(req.Msg.GetTrustedPeers()), req.Msg.GetSelfName(), req.Msg.GetSelfRole())
+	h.wakeAutoConnect()
+	return connect.NewResponse(&loomnetv1.SyncTrustedPeersResponse{}), nil
+}
+
+func (h *Handler) wakeAutoConnect() {
 	select {
-	case h.punchWake <- struct{}{}: // 可能刚批准了新的连线
+	case h.punchWake <- struct{}{}:
 	default:
 	}
-	return connect.NewResponse(&loomnetv1.SyncTrustedPeersResponse{}), nil
 }
 
 func (h *Handler) ProbeTransportPeer(_ context.Context, req *connect.Request[loomnetv1.ProbeTransportPeerRequest]) (*connect.Response[loomnetv1.ProbeTransportPeerResponse], error) {
@@ -250,7 +254,7 @@ func (h *Handler) ProbeTransportPeer(_ context.Context, req *connect.Request[loo
 		if !ok || !peer.OutboundAllowed() || !strings.EqualFold(peer.SPKI, req.Msg.GetSpkiFingerprint()) {
 			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("没有这台设备的出站授权"))
 		}
-		if cur.Enabled && (cur.AutoMeshDirectUpgrade || req.Msg.GetManual()) && h.beginPunch(id, h.engine.CachedNAT().GetMappedIpv4(), true) {
+		if cur.Enabled && (cur.AutoMeshDirectUpgrade || req.Msg.GetManual()) && h.beginPunch(id, mappingKey(h.engine.CachedNAT()), true) {
 			go h.connectPeer(h.rootCtx, id, req.Msg.GetManual())
 		}
 		return connect.NewResponse(&loomnetv1.ProbeTransportPeerResponse{}), nil
