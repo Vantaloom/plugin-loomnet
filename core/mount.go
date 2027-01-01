@@ -8,7 +8,6 @@ import (
 	"vantaloom.dev/plugins/loomnet/core/service"
 	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1/loomnetv1connect"
 	"vantaloom.dev/sdk/go/plugin"
-	"vantaloom.dev/sdk/go/transport"
 )
 
 // Mount starts builtin.loomnet.
@@ -25,9 +24,9 @@ func Mount(env plugin.RuntimeEnv, scope *plugin.Scope, mux *http.ServeMux) error
 		svc.Close()
 	})
 
-	path, h := loomnetv1connect.NewLoomNetServiceHandler(svc, transport.DefaultHandlerOptions()...)
+	path, h := loomnetv1connect.NewLoomNetServiceHandler(svc, env.HandlerOptions()...)
 	mux.Handle(path, svc.WrapMux(h))
-	coordPath, coordH := loomnetv1connect.NewLoomNetCoordinatorServiceHandler(svc, transport.DefaultHandlerOptions()...)
+	coordPath, coordH := loomnetv1connect.NewLoomNetCoordinatorServiceHandler(svc, env.HandlerOptions()...)
 	mux.Handle(coordPath, svc.WrapMux(coordH))
 	mux.Handle("/", svc.WrapMux(http.NotFoundHandler()))
 	return nil

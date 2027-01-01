@@ -94,8 +94,8 @@ func Mount(env plugin.RuntimeEnv, scope *plugin.Scope, mux *http.ServeMux) error
 	h.proxy = egress.Default(env)
 	release := env.StayAwake("loomnet.transport.public")
 	scope.OnDispose(func() { defer release(); h.shutdown() })
-	mux.Handle(rpc.NewLoomNetPublicServiceHandler(h, transport.DefaultHandlerOptions()...))
-	mux.Handle(loomnetv1connect.NewLoomTransportProviderServiceHandler(h, transport.DefaultHandlerOptions()...))
+	mux.Handle(rpc.NewLoomNetPublicServiceHandler(h, env.HandlerOptions()...))
+	mux.Handle(loomnetv1connect.NewLoomTransportProviderServiceHandler(h, env.HandlerOptions()...))
 	mux.HandleFunc(loomwire.InternalTransportRoundTripPath, h.roundTrip)
 	go h.loop()
 	return nil

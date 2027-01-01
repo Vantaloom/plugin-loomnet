@@ -9,7 +9,6 @@ import (
 	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet/v1/loomnetv1connect"
 	"vantaloom.dev/proto/gen/vantaloom/plugins/loomnet_p2p/v1/loomnet_p2pv1connect"
 	"vantaloom.dev/sdk/go/plugin"
-	"vantaloom.dev/sdk/go/transport"
 )
 
 // Mount starts builtin.loomnet-p2p.
@@ -26,9 +25,9 @@ func Mount(env plugin.RuntimeEnv, scope *plugin.Scope, mux *http.ServeMux) error
 		svc.Close()
 	})
 
-	p2pPath, p2pH := loomnet_p2pv1connect.NewLoomNetP2PServiceHandler(svc, transport.DefaultHandlerOptions()...)
+	p2pPath, p2pH := loomnet_p2pv1connect.NewLoomNetP2PServiceHandler(svc, env.HandlerOptions()...)
 	mux.Handle(p2pPath, svc.WrapMux(p2pH))
-	provPath, provH := loomnetv1connect.NewLoomTransportProviderServiceHandler(svc, transport.DefaultHandlerOptions()...)
+	provPath, provH := loomnetv1connect.NewLoomTransportProviderServiceHandler(svc, env.HandlerOptions()...)
 	mux.Handle(provPath, svc.WrapMux(provH))
 	mux.Handle("/", svc.WrapMux(http.NotFoundHandler()))
 	return nil
