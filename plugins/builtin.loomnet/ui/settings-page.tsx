@@ -44,6 +44,7 @@ function LoomNetSettingsBody({ targetNodeId }: { targetNodeId: string }) {
   const refresh = React.useCallback(() => void svc?.refresh(targetNodeId), [svc, targetNodeId])
   React.useEffect(() => {
     if (!svc) return
+    refresh()
     const timer = window.setInterval(refresh, REFRESH_MS)
     return () => window.clearInterval(timer)
   }, [refresh, svc])
@@ -68,8 +69,10 @@ function LoomNetSettingsBody({ targetNodeId }: { targetNodeId: string }) {
       />
       {advancedOpen ? (
         <>
-          <IdentityCard targetNodeId={targetNodeId} snap={snap} />
-          <DirectionalLinksCard targetNodeId={targetNodeId} />
+          <fieldset className="flex min-w-0 flex-col gap-6" disabled={targetNodeId !== "local"}>
+            <IdentityCard targetNodeId={targetNodeId} snap={snap} />
+            <DirectionalLinksCard targetNodeId={targetNodeId} />
+          </fieldset>
           <TransportPanels targetNodeId={targetNodeId} onFleetChanged={refresh} />
         </>
       ) : null}

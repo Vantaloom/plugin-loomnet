@@ -126,7 +126,7 @@ export function DeviceRow({
 
       {expanded ? (
         <div className="flex flex-col gap-2 border-t border-border bg-foreground/[0.015] px-4 py-2.5 text-label">
-          <div className="flex items-center justify-between gap-3">
+          {targetNodeId === "local" && <div className="flex items-center justify-between gap-3">
             <OptionSelect
               size="sm"
               className="w-52"
@@ -145,7 +145,7 @@ export function DeviceRow({
                 {_t("fleet.remove")}
               </Button>
             </div>
-          </div>
+          </div>}
           {snapshot && <ConnectionDiagnostics snapshot={snapshot} peer={peer} targetNodeId={targetNodeId} />}
           {why?.detail ? <div className="font-mono text-caption break-words text-muted-foreground">{why.detail}</div> : null}
           <div className="truncate font-mono text-caption text-muted-foreground">

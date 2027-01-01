@@ -83,7 +83,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
   const [pinByPeer, setPinByPeer] = React.useState<Record<string, string>>({})
   const [pubHostInput, setPubHostInput] = React.useState("")
   const [pubHostDirty, setPubHostDirty] = React.useState(false)
-  const [showAdvanced, setShowAdvanced] = React.useState(false)
+  const [showAdvanced, setShowAdvanced] = React.useState(cleanNode !== "local")
 
   const rpc = React.useCallback(() => ctx.backend.transport.client(LoomNetLanService), [ctx])
   const headers = React.useMemo(
@@ -236,7 +236,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
 
   const discovered = snap?.discoveredPeers ?? []
   return (
-    <div className="flex flex-col gap-4">
+    <fieldset disabled={cleanNode !== "local"} className="flex min-w-0 flex-col gap-4">
       <SettingsCard
         title={_t("discover.title")}
         meta={discovered.length > 0 ? String(discovered.length) : undefined}
@@ -394,7 +394,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
           onUpdateCfg={(patch) => void updateCfg(patch)}
         />
       </SettingsCard>
-    </div>
+    </fieldset>
   )
 }
 

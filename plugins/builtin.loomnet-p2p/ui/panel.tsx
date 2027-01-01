@@ -46,7 +46,7 @@ export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
   const [acceptedPeerName, setAcceptedPeerName] = React.useState("")
   const [myAnswer, setMyAnswer] = React.useState("")
   const [punching, setPunching] = React.useState(false)
-  const [showAdvanced, setShowAdvanced] = React.useState(false)
+  const [showAdvanced, setShowAdvanced] = React.useState(cleanNode !== "local")
 
   const rpc = React.useCallback(() => ctx.backend.transport.client(LoomNetP2pService), [ctx])
   const headers = React.useMemo(
@@ -208,7 +208,7 @@ export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
   const outlook = punchOutlook(snap?.config?.enabled ?? true, nat?.behavior ?? NatBehaviorClass.UNSPECIFIED)
 
   return (
-    <div className="flex flex-col gap-4">
+    <fieldset disabled={cleanNode !== "local"} className="flex min-w-0 flex-col gap-4">
       <SettingsCard
         title={_t("wizard.title")}
         meta={
@@ -277,7 +277,7 @@ export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
           onUpdateCfg={updateCfg}
         />
       </SettingsCard>
-    </div>
+    </fieldset>
   )
 }
 

@@ -48,7 +48,7 @@ export function apply(ctx: Context): void {
     id: LOOMNET_SETTINGS_PAGE,
     group: "extensions",
     order: 25,
-    scope: "user",
+    scope: "machine",
     label: () => t(NS, "plugin.name"),
     icon: MonitorSmartphoneIcon,
     description: () => t(NS, "settings.description"),

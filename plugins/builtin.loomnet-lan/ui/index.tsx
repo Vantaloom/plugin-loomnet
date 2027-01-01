@@ -32,7 +32,7 @@ export function apply(ctx: Context): void {
     parent: LOOMNET_SETTINGS_PAGE,
     group: "extensions",
     order: 26,
-    scope: "user",
+    scope: "machine",
     label: () => t(NS, "tab.label"),
     icon: NetworkIcon,
     description: () => t(NS, "settings.description"),

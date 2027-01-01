@@ -39,7 +39,7 @@ export function apply(ctx: Context): void {
     parent: LOOMNET_SETTINGS_PAGE,
     group: "extensions",
     order: 27,
-    scope: "user",
+    scope: "machine",
     label: () => t(NS, "tab.label"),
     icon: ZapIcon,
     description: () => t(NS, "settings.description"),
