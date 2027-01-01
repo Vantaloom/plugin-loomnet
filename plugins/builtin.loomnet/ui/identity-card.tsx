@@ -164,6 +164,7 @@ export function IdentityCard({ targetNodeId, snap }: { targetNodeId: string; sna
         <span className="text-body text-foreground">{_t("identity.name")}</span>
         <Input
           value={nameInput}
+          disabled={targetNodeId !== "local"}
           aria-label={_t("identity.name")}
           onChange={(e) => {
             setNameDirty(true)
@@ -229,6 +230,7 @@ export function IdentityCard({ targetNodeId, snap }: { targetNodeId: string; sna
             variant="outline"
             size="sm"
             className="w-36 shrink-0"
+            disabled={targetNodeId !== "local"}
             onClick={() => void handleMintTicket()}
           >
             <KeyRoundIcon />
@@ -243,6 +245,7 @@ export function IdentityCard({ targetNodeId, snap }: { targetNodeId: string; sna
           <Input
             value={pasteTicket}
             onChange={(e) => setPasteTicket(e.target.value)}
+            disabled={targetNodeId !== "local"}
             placeholder={_t("ticket.placeholder")}
             className="h-8 min-w-0 flex-1 font-mono text-label"
           />
@@ -250,7 +253,7 @@ export function IdentityCard({ targetNodeId, snap }: { targetNodeId: string; sna
             type="button"
             size="sm"
             className="w-36 shrink-0"
-            disabled={!pasteTicket.trim() || connectingTicket}
+            disabled={targetNodeId !== "local" || !pasteTicket.trim() || connectingTicket}
             onClick={() => void handleConnectTicket()}
           >
             <LinkIcon />

@@ -38,6 +38,7 @@ export function P2pAdvancedSection({
   savingCfg,
   showAdvanced,
   onToggleAdvanced,
+  readOnly,
   onProbeNat,
   onUpdateCfg,
 }: {
@@ -47,6 +48,7 @@ export function P2pAdvancedSection({
   savingCfg: boolean
   showAdvanced: boolean
   onToggleAdvanced: () => void
+  readOnly: boolean
   onProbeNat: () => void
   onUpdateCfg: (
     patch: Partial<{ enabled: boolean; autoMesh: boolean; birthday: boolean; stunServers: string[] }>
@@ -129,6 +131,7 @@ export function P2pAdvancedSection({
                 variant="outline"
                 size="xs"
                 aria-expanded={showStunEditor}
+                disabled={readOnly}
                 onClick={() => setShowStunEditor((v) => !v)}
               >
                 {showStunEditor ? _t("stun.collapse") : _t("stun.manage")}
@@ -156,6 +159,7 @@ export function P2pAdvancedSection({
               </Hint>
             </div>
             <Switch
+              disabled={readOnly}
               checked={snap?.config?.autoMeshDirectUpgrade ?? true}
               onCheckedChange={(v) =>
                 void Promise.resolve(onUpdateCfg({ autoMesh: v })).catch(() => {})
@@ -173,6 +177,7 @@ export function P2pAdvancedSection({
               </Hint>
             </div>
             <Switch
+              disabled={readOnly}
               checked={snap?.config?.enableBirthdayParadox ?? true}
               onCheckedChange={(v) =>
                 void Promise.resolve(onUpdateCfg({ birthday: v })).catch(() => {})
@@ -183,6 +188,7 @@ export function P2pAdvancedSection({
           <P2pSettingsRow>
             <span className="text-body text-foreground">{_t("config.enabled")}</span>
             <Switch
+              disabled={readOnly}
               checked={snap?.config?.enabled ?? true}
               onCheckedChange={(v) =>
                 void Promise.resolve(onUpdateCfg({ enabled: v })).catch(() => {})

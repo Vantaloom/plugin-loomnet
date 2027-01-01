@@ -157,6 +157,7 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
             type="button"
             variant="outline"
             size="xs"
+            disabled={targetNodeId !== "local"}
             onClick={() => void handleRevoke(peerId, mode)}
           >
             <UnplugIcon className="size-3.5" />
@@ -203,6 +204,7 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
           type="button"
           variant="outline"
           size="xs"
+          disabled={targetNodeId !== "local"}
           onClick={() =>
             void handleRevoke(item.isSelfBridge ? item.sourceNodeId : item.targetNodeId, "transit", item.transitId)
           }
@@ -251,7 +253,7 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
 
       {tab === "outbound" ? (
         <>
-          <form
+          {targetNodeId === "local" && <form
             onSubmit={handleRequestAccess}
             className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-4 py-2.5"
           >
@@ -275,7 +277,7 @@ export function DirectionalLinksCard({ targetNodeId }: { targetNodeId: string })
               <SendIcon className="size-3.5" />
               {requesting ? _t("dir.reqSubmitting") : _t("dir.reqSubmit")}
             </Button>
-          </form>
+          </form>}
           {outbound.length === 0 ? (
             <div className="flex min-h-12 items-center justify-center px-4 text-body text-muted-foreground">
               {_t("dir.emptyOutbound")}

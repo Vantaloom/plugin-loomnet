@@ -69,10 +69,8 @@ function LoomNetSettingsBody({ targetNodeId }: { targetNodeId: string }) {
       />
       {advancedOpen ? (
         <>
-          <fieldset className="flex min-w-0 flex-col gap-6" disabled={targetNodeId !== "local"}>
-            <IdentityCard targetNodeId={targetNodeId} snap={snap} />
-            <DirectionalLinksCard targetNodeId={targetNodeId} />
-          </fieldset>
+          <IdentityCard targetNodeId={targetNodeId} snap={snap} />
+          <DirectionalLinksCard targetNodeId={targetNodeId} />
           <TransportPanels targetNodeId={targetNodeId} onFleetChanged={refresh} />
         </>
       ) : null}

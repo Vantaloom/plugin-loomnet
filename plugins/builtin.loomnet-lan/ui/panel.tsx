@@ -236,7 +236,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
 
   const discovered = snap?.discoveredPeers ?? []
   return (
-    <fieldset disabled={cleanNode !== "local"} className="flex min-w-0 flex-col gap-4">
+    <div className="flex flex-col gap-4">
       <SettingsCard
         title={_t("discover.title")}
         meta={discovered.length > 0 ? String(discovered.length) : undefined}
@@ -246,6 +246,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
               type="button"
               variant="ghost"
               size="xs"
+              disabled={cleanNode !== "local"}
               onClick={() => void handleGeneratePin()}
             >
               <KeyRoundIcon />
@@ -329,6 +330,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
               ) : p.endpoints[0] ? (
                 <div className="flex shrink-0 items-center gap-2">
                   <Input
+                    disabled={cleanNode !== "local"}
                     value={pinByPeer[p.nodeId] ?? ""}
                     onChange={(e) =>
                       setPinByPeer((prev) => ({ ...prev, [p.nodeId]: e.target.value }))
@@ -339,7 +341,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
                   <Button
                     type="button"
                     size="sm"
-                    disabled={!(pinByPeer[p.nodeId] ?? "").trim()}
+                    disabled={cleanNode !== "local" || !(pinByPeer[p.nodeId] ?? "").trim()}
                     onClick={() =>
                       void handlePairDiscovered(p.endpoints[0]!, p.spkiFingerprint, p.nodeId)
                     }
@@ -363,6 +365,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
           </div>
           <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
             <Input
+              disabled={cleanNode !== "local"}
               value={ticketInput}
               onChange={(e) => setTicketInput(e.target.value)}
               placeholder={_t("direct.placeholder")}
@@ -371,7 +374,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
             <Button
               type="button"
               size="sm"
-              disabled={!ticketInput.trim()}
+              disabled={cleanNode !== "local" || !ticketInput.trim()}
               onClick={() => void handleConnectTicket()}
             >
               <LinkIcon />
@@ -385,6 +388,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
           pubHostInput={pubHostInput}
           pubHostDirty={pubHostDirty}
           showAdvanced={showAdvanced}
+          readOnly={cleanNode !== "local"}
           onToggleAdvanced={() => setShowAdvanced((v) => !v)}
           onPubHostChange={(val) => {
             setPubHostDirty(true)
@@ -394,7 +398,7 @@ export function LoomNetLanPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
           onUpdateCfg={(patch) => void updateCfg(patch)}
         />
       </SettingsCard>
-    </fieldset>
+    </div>
   )
 }
 

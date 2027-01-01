@@ -208,13 +208,13 @@ export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
   const outlook = punchOutlook(snap?.config?.enabled ?? true, nat?.behavior ?? NatBehaviorClass.UNSPECIFIED)
 
   return (
-    <fieldset disabled={cleanNode !== "local"} className="flex min-w-0 flex-col gap-4">
+    <div className="flex flex-col gap-4">
       <SettingsCard
         title={_t("wizard.title")}
         meta={
           <StatusTag tone={outlook.tone}>{_t(`outlook.${outlook.kind}`)}</StatusTag>
         }
-        action={
+        action={cleanNode === "local" &&
           <div className="inline-flex items-center rounded-lg border border-border bg-muted/50 p-0.5">
             <button
               type="button"
@@ -243,7 +243,7 @@ export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
           </div>
         }
       >
-        <P2pPairingSteps
+        {cleanNode === "local" && <P2pPairingSteps
           mode={mode}
           myOffer={myOffer}
           peerAnswerInput={peerAnswerInput}
@@ -264,7 +264,7 @@ export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
             setMyAnswer("")
             setPeerOfferInput("")
           }}
-        />
+        />}
 
         <P2pAdvancedSection
           snap={snap}
@@ -272,12 +272,13 @@ export function LoomNetP2pPanel({ targetNodeId, onFleetChanged }: LoomnetTranspo
           probing={probing}
           savingCfg={savingCfg}
           showAdvanced={showAdvanced}
+          readOnly={cleanNode !== "local"}
           onToggleAdvanced={() => setShowAdvanced((v) => !v)}
           onProbeNat={() => void handleProbeNat()}
           onUpdateCfg={updateCfg}
         />
       </SettingsCard>
-    </fieldset>
+    </div>
   )
 }
 

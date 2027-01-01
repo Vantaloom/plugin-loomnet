@@ -36,6 +36,7 @@ export function LanAdvancedSection({
   pubHostDirty,
   showAdvanced,
   onToggleAdvanced,
+  readOnly,
   onPubHostChange,
   onPubHostCommit,
   onUpdateCfg,
@@ -45,6 +46,7 @@ export function LanAdvancedSection({
   pubHostDirty: boolean
   showAdvanced: boolean
   onToggleAdvanced: () => void
+  readOnly: boolean
   onPubHostChange: (val: string) => void
   onPubHostCommit: () => void
   onUpdateCfg: (
@@ -71,6 +73,7 @@ export function LanAdvancedSection({
           <LanSettingsRow>
             <span className="text-body text-foreground">{_t("config.autoReconnect")}</span>
             <Switch
+              disabled={readOnly}
               checked={snap?.config?.autoConnectTrusted ?? true}
               onCheckedChange={(v) => onUpdateCfg({ autoReconnect: v })}
             />
@@ -94,6 +97,7 @@ export function LanAdvancedSection({
               ) : null}
             </div>
             <Switch
+              disabled={readOnly}
               checked={snap?.config?.upnpNatPmpEnabled ?? false}
               onCheckedChange={(v) => onUpdateCfg({ upnp: v })}
             />
@@ -109,6 +113,7 @@ export function LanAdvancedSection({
               </Hint>
             </div>
             <Input
+              disabled={readOnly}
               value={pubHostInput}
               onChange={(e) => onPubHostChange(e.target.value)}
               onBlur={() => {
@@ -134,6 +139,7 @@ export function LanAdvancedSection({
               ) : null}
             </div>
             <Switch
+              disabled={readOnly}
               checked={snap?.config?.enabled ?? true}
               onCheckedChange={(v) => onUpdateCfg({ enabled: v })}
             />
