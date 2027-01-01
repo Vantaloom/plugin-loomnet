@@ -91,6 +91,11 @@ func TestHubTopologyBidirectionalSync(t *testing.T) {
 	if gotState != "granted" {
 		t.Fatalf("expected Hub edge authState=granted after B approved, got %q", gotState)
 	}
+	if !slices.ContainsFunc(hA.buildSnapshot().GetMachines(), func(m *loomnetv1.LoomMachineNode) bool {
+		return !m.GetIsSelf() && m.GetSpkiFingerprint() == hB.identity.SPKIFingerprint && m.GetHubMachineId() == stB.HubMachineID
+	}) {
+		t.Fatal("paired peer missing its Hub registration in the local fleet")
+	}
 
 	// A heartbeat changes the candidate while the grant and its edge ID stay the same.
 	previous := ""

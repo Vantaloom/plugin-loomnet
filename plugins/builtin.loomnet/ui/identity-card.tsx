@@ -122,7 +122,7 @@ export function IdentityCard({ targetNodeId, snap }: { targetNodeId: string; sna
   }
 
   const spki = selfNode?.spkiFingerprint || snap?.hub?.spkiFingerprint || ""
-  const canonicalId = selfNode?.canonicalId || snap?.hub?.machineId || "local"
+  const canonicalId = selfNode?.canonicalId || snap?.resource?.nodeId || "local"
 
   const handleCopySpki = async () => {
     if (!spki) return

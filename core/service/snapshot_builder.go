@@ -117,6 +117,16 @@ func (h *Handler) buildSnapshot() *loomnetv1.LoomNetSnapshot {
 	}
 	h.hubMu.RLock()
 	hubLoggedIn, hubConnected, hubEndpoint, lastCheckedMs := h.hubLoggedIn, h.hubConnected, h.hubEndpoint, h.lastCheckedMs
+	// Bind only paired peers, by the fingerprint used for Hub topology sync.
+	// A route ID or a display name alone is not evidence of registration.
+	peerHubIDs := make(map[string]string)
+	if hubLoggedIn {
+		for _, p := range cur.Peers {
+			if fp := strings.ToLower(p.SPKIFingerprint); len(fp) == 64 {
+				peerHubIDs[p.ID] = h.hubNodeToMachineID[fp]
+			}
+		}
+	}
 	h.hubMu.RUnlock()
 
 	h.tpMu.RLock()
@@ -184,7 +194,8 @@ func (h *Handler) buildSnapshot() *loomnetv1.LoomNetSnapshot {
 		}
 		machines = append(machines, &loomnetv1.LoomMachineNode{
 			Id: id, Name: name, Role: role, Os: osStr, Online: online, Isolated: isolated,
-			Transport: trKind, StatusText: stText, LatencyMs: rtt, SpkiFingerprint: spki,
+			HubMachineId: peerHubIDs[id],
+			Transport:    trKind, StatusText: stText, LatencyMs: rtt, SpkiFingerprint: spki,
 			Endpoints: slices.Clone(endpoints), AllowedScopes: slices.Clone(scopes),
 			RoutePreference: h.routeBook.Preference(id), ActiveRouteId: activeID,
 			HopCount: hopCount, ActivePathNames: pathNames, CandidateRoutes: routes,
